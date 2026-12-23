@@ -77,6 +77,15 @@ class TelemetryTests(unittest.TestCase):
         for pid in (True,0,'-1','--process_name',2**32):
             with self.assertRaises(TelemetryError): _arguments('x',pid,'s')
 
+    def test_automatic_capture_has_no_app_imposed_timer_and_keeps_pid_exit(self):
+        manual=_arguments('PresentMon.exe',42,'FramePreset-test')
+        auto=_arguments('PresentMon.exe',42,'FramePreset-test',continuous=True)
+        self.assertEqual(auto,manual[:-3])
+        self.assertEqual(manual[-3:],['--timed','1800','--terminate_after_timed'])
+        self.assertIn('--terminate_on_proc_exit',auto)
+        self.assertNotIn('--restart_as_admin',auto)
+        self.assertNotIn('--stop_existing_session',auto)
+
     def test_wrong_executable_never_executes(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'PresentMon-2.6.1-x64.exe';p.write_bytes(b'Not a release executable')

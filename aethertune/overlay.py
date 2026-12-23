@@ -62,6 +62,7 @@ class _WindowsHud:
         self.set_pos = bind("SetWindowPos", [hwnd, hwnd, ctypes.c_int, ctypes.c_int,
                               ctypes.c_int, ctypes.c_int, uint], wintypes.BOOL)
         self.monitor_from_point = bind("MonitorFromPoint", [point, wintypes.DWORD], wintypes.HANDLE)
+        self.monitor_from_window = bind("MonitorFromWindow", [hwnd, wintypes.DWORD], wintypes.HANDLE)
         self.monitor_info = bind("GetMonitorInfoW", [wintypes.HANDLE, ctypes.POINTER(_MonitorInfo)], wintypes.BOOL)
         self.foreground = bind("GetForegroundWindow", [], hwnd)
 
@@ -98,8 +99,10 @@ class _WindowsHud:
         if actual & (_REQUIRED_STYLE | WS_EX_TOPMOST) != (_REQUIRED_STYLE | WS_EX_TOPMOST) or actual & WS_EX_APPWINDOW:
             raise OSError("Windows did not apply the click-through style.")
 
-    def work_area(self):
-        handle = self.monitor_from_point(wintypes.POINT(0, 0), 1)  # MONITOR_DEFAULTTOPRIMARY
+    def work_area(self, window=None):
+        # A gone/stale target must not force a jump to the primary monitor.
+        handle = (self.monitor_from_window(window, 0) if window else
+                  self.monitor_from_point(wintypes.POINT(0, 0), 1))
         info = _MonitorInfo()
         info.cbSize = ctypes.sizeof(info)
         if not handle or not self.monitor_info(handle, ctypes.byref(info)):
@@ -162,6 +165,11 @@ def _signal(snap, recording_view=False, paused=False):
         return _Signal("CSV view · no live FPS", _IDLE)
     if paused or snap.status == "paused":
         return _Signal("Display paused", _WAIT)
+    if snap.detail in ("System metrics only. PresentMon was not found.",
+                       "Live ETW capture is only available on Windows."):
+        return _Signal("System metrics only", _IDLE)
+    if snap.detail in ("Waiting for a foreground app.", "Switching foreground app."):
+        return _Signal(snap.detail, _WAIT)
     if snap.status == "live" and _valid(snap.fps):
         return _Signal("LIVE ETW", _OK, True)
     if snap.status == "waiting":
@@ -225,6 +233,7 @@ class Overlay:
         self.tr = Translator("en-US")
         self.window = self.canvas = self._api = self._hwnd = None
         self._signature = None
+        self._target_work_area = None
         self._font_cache = {}
 
     def close(self):
@@ -232,6 +241,7 @@ class Overlay:
             self.window.destroy()
         self.window = self.canvas = self._api = self._hwnd = None
         self._signature = None
+        self._target_work_area = None
         self._font_cache.clear()
 
     def _dpi(self):
@@ -245,7 +255,7 @@ class Overlay:
     def _geometry(self):
         s = self.settings
         dpi = self._dpi()
-        work = self._api.work_area() if self._api else None
+        work = self._target_work_area or (self._api.work_area() if self._api else None)
         work = work or (0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
         return _panel_rect(work, _panel_size(s["mode"], s["size"], dpi), s["corner"], round(s["margin"] * dpi))
 
@@ -292,6 +302,15 @@ class Overlay:
             self.close()
             raise
 
+    def follow_window(self, window):
+        """Keep the last app monitor while own windows or the shell have focus."""
+        if not (window and self.window and self._api):
+            return
+        work = self._api.work_area(window)
+        if work and work != self._target_work_area:
+            self._target_work_area = work
+            self.reposition()
+
     def reposition(self):
         if not self.window:
             return
@@ -317,7 +336,8 @@ class Overlay:
         values = (snap.fps, snap.avg_fps, snap.low_1, snap.low_01, snap.frame_ms) if live else (None,)*5
         samples, top = _chart_series(snap.history_ms) if live else ((), 16.7)
         hw = ("cpu_percent", "gpu_percent", "ram_used_gib", "vram_used_gib", "cpu_temp_c", "gpu_temp_c")
-        stats = tuple(hardware.get(k) for k in hw) if mode != "fps" else ()
+        stats = tuple(hardware.get(k) for k in hw) if mode != "fps" else (
+            (hardware.get("cpu_percent"),) if not live else ())
         clock = time.strftime("%H:%M:%S") if mode == "graph" else ""
         signature = (w, h, mode, accent, self.tr.tag, signal, values, samples, stats, clock)
         if signature == self._signature:
@@ -353,7 +373,11 @@ class Overlay:
         rect(bw-1, 1, bw, bh, _LINE)
         text(13, 8, self.tr("Present FPS"), 10, _DIM, True, 82)
         c.create_oval((bw-14)*k, 12*k, (bw-9)*k, 17*k, fill=signal.color, outline="")
-        text(13, 24, _stat(values[0], ".0f", zero=False), 34, accent if live else _DIM, True, 100, mono=True)
+        if mode == "fps" and not live:
+            cpu = stats[0]
+            text(13, 27, f"CPU {_stat(cpu,'.0f','%')}", 18, _DIM, True, bw-26, mono=True)
+        else:
+            text(13, 24, _stat(values[0], ".0f", zero=False), 34, accent if live else _DIM, True, 100, mono=True)
         if mode == "fps":
             text(13, 55, self.tr(signal.label), 10, signal.color, True, bw-26)
             return

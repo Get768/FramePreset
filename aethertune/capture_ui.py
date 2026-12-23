@@ -1,11 +1,12 @@
 """Telemetry, recorded trace analysis and adjustable external OSD."""
 from __future__ import annotations
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog
 from pathlib import Path
 from .theme import *
 from .overlay import Hotkeys
-from .telemetry import analyze_csv
+from .telemetry import analyze_csv, TelemetryError
+from .auto_capture import discover_presentmon
 from .graphs import draw as draw_signal
 
 CORNERS={"Top left":"top-left","Top right":"top-right","Bottom left":"bottom-left","Bottom right":"bottom-right"}
@@ -16,7 +17,7 @@ def _inverse(m,val):
 
 class CapturePages:
     def page_osd(self):
-        p=self.section("FRAME / SIGNAL","Frame time","For live data, choose an official PresentMon Console x64 executable and enter the game's PID. Dashes mean no readings, not desktop FPS.")
+        p=self.section("FRAME / SIGNAL","Frame time","Start the overlay, then switch to a game or app. FramePreset follows the active window automatically.")
         self.page_widgets["capture_status"]=readable(p,"")
         self.page_widgets["capture_status"].pack(anchor="w",pady=(5,2))
         self.page_widgets["capture_metrics"]=readable(p,"")
@@ -28,19 +29,19 @@ class CapturePages:
         graph.pack(fill="x")
         self.page_widgets["capture_graph"]=graph
         graph.bind("<Configure>",lambda _:self.update_capture(),add="+")
-        r=frame(p)
-        r.pack(fill="x",pady=(9,1))
-        label(r,self.tr("Game PID"),fg=DIM).pack(side="left",padx=(0,7))
-        tk.Entry(r,textvariable=self.trace_pid,width=10,bg=RAISED,fg=TEXT,insertbackground=TEXT,relief="flat",font=(MONO,11)).pack(side="left",ipady=6,padx=(0,8))
-        button(r,self.tr("Choose PresentMon…"),self.choose_pm).pack(side="left")
-        if self.trace_exe.get():
-            readable(p,Path(self.trace_exe.get()).name).pack(anchor="w")
-        self.actions(p,[("Start capture",self.start_capture,True),("Stop",self.stop_capture,False),("Reset stats",self.reset_capture,False)])
-        self.actions(p,[("Import CSV",self.read_trace,False),("Back to live",self.return_to_live,False)])
+        row=self.actions(p,[("Stop overlay" if self.auto_hud_active else "Start overlay",self.toggle_overlay,True),
+                            ("Reset stats",self.reset_capture,False)])
+        self.page_widgets["overlay_toggle"]=row.winfo_children()[0]
         self.actions(p,[("Resume display" if self.display_paused else "Pause display",self.toggle_display_pause,False)])
+        readable(p,self.tr("Without a verified collector or frame data, the overlay shows system metrics only.")).pack(anchor="w",pady=(4,2))
         readable(p,self.tr("Pausing clears the live display but leaves capture running.")).pack(anchor="w",pady=(1,3))
-        readable(p,self.tr("Find the PID under Task Manager → Details. Importing a CSV starts no process. Render latency is not total system latency.")).pack(anchor="w",pady=6)
-        p=self.section("HUD / APPEARANCE","Overlay appearance","For windowed and borderless games on the primary display. Exclusive fullscreen and game restrictions may hide an external overlay.")
+        p=self.section("CSV RECORDING","Import CSV")
+        csv_row=frame(p)
+        csv_row.pack(fill="x",pady=(9,1))
+        label(csv_row,self.tr("CSV process ID (optional)"),fg=DIM).pack(side="left",padx=(0,7))
+        tk.Entry(csv_row,textvariable=self.trace_pid,width=10,bg=RAISED,fg=TEXT,insertbackground=TEXT,relief="flat",font=(MONO,11)).pack(side="left",ipady=6,padx=(0,8))
+        self.actions(p,[("Import CSV",self.read_trace,False),("Back to live",self.return_to_live,False)])
+        p=self.section("HUD / APPEARANCE","Overlay appearance","The HUD follows the foreground window to its monitor. Exclusive fullscreen and game restrictions may hide it.")
         cur=self.prefs.values
         variables={}
         row=frame(p)
@@ -81,44 +82,84 @@ class CapturePages:
                 self.notice("Overlay preferences saved.")
             except (OSError,ValueError) as e:
                 self.error(e)
-        self.actions(p,[("Save preferences",apply,False),("Show / hide overlay",self.toggle_overlay,True)])
+        self.actions(p,[("Save preferences",apply,True)])
         self.actions(p,[("Disable global shortcuts" if self.hotkeys else "Enable global shortcuts",lambda:self.set_hotkeys(not bool(self.hotkeys)),False)])
         readable(p,self.tr("Toggle the overlay with the selected shortcut. Alt+Shift+R resets statistics. Other keystrokes are not monitored.")).pack(anchor="w",pady=4)
+        p=self.section("PresentMon","Optional FPS collector",
+                       "FramePreset uses a verified collector if one is included. You can also choose an official console executable.")
+        if self.prefs.values["presentmon_path"]:
+            readable(p,Path(self.prefs.values["presentmon_path"]).name).pack(anchor="w")
+        self.actions(p,[("Choose PresentMon…",self.choose_pm,False),("Use automatic detection",lambda:self.set_provider(""),False)])
         self.update_capture()
+
     def choose_pm(self):
         path=filedialog.askopenfilename(parent=self.root,title=self.tr("Official PresentMon Console x64 2.3.1 or 2.6.1"),filetypes=[("Windows EXE","*.exe")])
-        if path:
-            self.trace_exe.set(path)
-            self.rerender("osd")
-    def start_capture(self):
-        if "capture" in self.jobs or "capture-stop" in self.jobs:
-            return self.notice("A capture operation is already in progress.")
-        exe=self.trace_exe.get().strip()
-        if not exe:
-            return self.error("Choose official PresentMon Console x64 2.3.1 or 2.6.1. FramePreset does not launch arbitrary executables.")
-        try:
-            pid=int(self.trace_pid.get())
-            assert 0<pid<=0xffffffff
-        except (ValueError,AssertionError):
-            return self.error("Enter the running game's PID from Task Manager.")
-        if not messagebox.askyesno(self.tr("Run PresentMon?"),self.tr("Start a local capture for PID {pid}? The executable digest is checked first. FramePreset will not request elevation.",pid=pid),parent=self.root):
+        if not path:
             return
+
+        def verify():
+            executable=discover_presentmon(path)
+            if executable is None:
+                raise TelemetryError("The file does not match the official PresentMon Console x64 2.3.1 or 2.6.1 release. Launch canceled.")
+            return str(executable)
+        self.job("verify-provider",verify,self.set_provider)
+
+    def set_provider(self, executable):
+        previous=self.prefs.values["presentmon_path"]
+        self.prefs.values["presentmon_path"]=executable
+        try:
+            self.prefs.save()
+        except OSError as error:
+            self.prefs.values["presentmon_path"]=previous
+            self.error(error)
+            return
+        if self.auto_hud_active:
+            self.auto_capture.stop(wait=False)
+            self._auto_generation+=1
+            self._begin_automatic_capture(self._auto_generation)
+        self.notice("Preferences saved.")
+        self.rerender("osd")
+
+    def _begin_automatic_capture(self, generation, attempts=0):
+        if self.closing or not self.auto_hud_active or generation!=self._auto_generation:
+            return
+        if self.auto_capture.start(self.prefs.values["presentmon_path"] or None):
+            return
+        # A previous owned session may still be closing; keep the HUD responsive.
+        if attempts<48:
+            self.root.after(200,lambda:self._begin_automatic_capture(generation,attempts+1))
+        else:
+            self.notice("Automatic capture could not start.")
+
+    def start_auto_overlay(self):
+        if self.auto_hud_active:
+            return
+        try:
+            self.overlay.open()
+        except (RuntimeError,OSError,tk.TclError) as error:
+            self.error(error)
+            return
+        self.auto_hud_active=True
+        self.display_paused=False
         self.offline=None
-        self.capture_stop_requested.clear()
-        def start_if_open():
-            with self.capture_gate:
-                if not self.closing and not self.capture_stop_requested.is_set():
-                    self.capture.start(exe,pid,confirmed=True)
-        self.job("capture",start_if_open,lambda _:self.notice("Frame capture requested."))
-    def stop_capture(self):
-        self.capture_stop_requested.set()
-        def stop():
-            with self.capture_gate:
-                self.capture.stop()
-        self.job("capture-stop",stop,lambda _:self.notice("Capture stopped."))
+        self._auto_generation+=1
+        self._begin_automatic_capture(self._auto_generation)
+        self.draw_overlay()
+        self.notice("Overlay started. Switch to a game or app.")
+        self.rerender(self.active)
+
+    def stop_auto_overlay(self):
+        self._auto_generation+=1
+        self.auto_hud_active=False
+        self.overlay.close()
+        self.auto_capture.stop(wait=False)
+        self.notice("Overlay hidden.")
+        self.rerender(self.active)
+
     def reset_capture(self):
-        self.capture.reset()
+        self.auto_capture.reset()
         self.notice("Live statistics reset. The original CSV was not changed.")
+
     def return_to_live(self):
         self.offline=None
         self.rerender("osd")
@@ -137,16 +178,11 @@ class CapturePages:
             self.notice("Recording loaded. The chart shows saved data, not a live capture.")
         self.job("csv",lambda:analyze_csv(Path(p),pid),done)
     def toggle_overlay(self):
-        try:
-            if self.overlay.window:
-                self.overlay.close()
-                self.notice("Overlay hidden.")
-            else:
-                self.overlay.open()
-                self.draw_overlay()
-                self.notice("Overlay enabled. Start a capture for FPS readings.")
-        except (RuntimeError,OSError,tk.TclError) as e:
-            self.error(e)
+        if self.auto_hud_active:
+            self.stop_auto_overlay()
+        else:
+            self.start_auto_overlay()
+
     def set_hotkeys(self,on):
         if self.hotkeys:
             self.hotkeys.close()
@@ -163,10 +199,14 @@ class CapturePages:
             return
         replay=self.offline is not None
         paused=self.display_paused and not replay
-        s=self.offline or self.capture.snapshot()
+        s,current=(self.offline,None) if replay else self.auto_capture.view()
         visible=s.status in ("live","offline") and not paused
-        src=self.tr("CSV RECORDING" if replay else "LIVE ETW")
+        src=self.tr("CSV RECORDING" if replay else "Automatic overlay")
         detail=self.tr("Display paused") if paused else self.tr(s.detail)
+        if current and (s.pid is None or s.pid==current.pid):
+            # A browser tab or other window title may be private. Show only the executable.
+            name=Path(current.exe).name if current.exe else ""
+            detail=f"{name}  ·  {detail}" if name else detail
         pw["capture_status"].configure(text=f"{src}  ·  {detail}",
                                        fg=AMBER if replay else GREEN if visible else DIM)
         fmt=lambda v,d=1: "—" if v is None or not visible else f"{v:.{d}f}"

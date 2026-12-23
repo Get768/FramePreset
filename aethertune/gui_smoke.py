@@ -37,9 +37,9 @@ def run(root):
                     _check(app.content.winfo_width()>350, f"Page layout unavailable for {tag}: {key}")
             app.change_language("en-US")
             app.page("osd")
-            app.overlay.open()
+            app.page_widgets["overlay_toggle"].invoke()
             root.update()
-            _check(app.overlay.window.winfo_viewable(), "The HUD did not map")
+            _check(app.auto_hud_active and app.overlay.window.winfo_viewable(), "One-click HUD did not map")
             # Controlled display input only: no game, process launch, ETW or real sensors.
             sample=Snapshot("live","",42,samples=200,fps=103.2,avg_fps=99.0,low_1=74.0,
                             frame_ms=9.7,history_ms=(9.0,10.0,12.0,9.7))
@@ -52,7 +52,8 @@ def run(root):
             app.offline=Snapshot("offline","",42)
             app.draw_overlay(sample)
             _check(not app.overlay.canvas.find_withtag("frame-trace"), "Recorded CSV escaped into the live HUD")
-            app.overlay.close()
+            app.page_widgets["overlay_toggle"].invoke()
+            _check(not app.auto_hud_active and app.overlay.window is None, "One-click HUD did not stop")
             if errors:
                 raise RuntimeError("A Tk callback failed") from errors[0]
         finally:

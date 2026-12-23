@@ -2,17 +2,19 @@
 
 ## Start a live capture
 
-On Windows x64, select an existing copy of the standalone **PresentMon Console** (`PresentMon-2.6.1-x64.exe` or `PresentMon-2.3.1-x64.exe`), enter the PID of the game, and confirm the capture. Use the standalone Intel console binary, not the overlay distributed with the MSI or the service CLI named `presentmon-cli`. FramePreset does not download the binary, install it, request elevation, modify services, or read the game's memory. It does not disable game protections or guarantee compatibility with any particular game, anti-cheat software or organizational policy.
+On Windows x64, choose **Start overlay**, then switch to an ordinary game or desktop app. FramePreset follows the foreground process and its monitor and clears the preceding readings on a switch. When the shell or FramePreset itself has focus, the overlay stays on the last tracked monitor. **Stop overlay** hides the HUD and ends the collector session it owns. The HUD starts without a PID, a game profile, or a configured collector. The displayed app identifier is based on the executable; window captions are not read or saved. CPU, GPU and memory sensors remain available when provided by the system, with dashes for missing data.
 
-FramePreset verifies the binary against the published SHA-256 digest for one of the two supported releases. It executes a temporary, verified copy outside the game or download directory so neighboring DLLs from those folders are not loaded. Select the console executable and CSVs from a local drive, not over a network, through a link, or under a redirected folder. PresentMon is **not bundled** with FramePreset. FramePreset does not place third-party components under its own license.
+Live frame measurements need the official standalone **PresentMon Console** (`PresentMon-2.6.1-x64.exe` or `PresentMon-2.3.1-x64.exe`). A verified collector included beside a packaged app can be discovered automatically; otherwise select the official console executable once under **FPS overlay → Optional FPS collector**. The app does not search disks or PATH, download a collector, request elevation, modify services, read application memory, or disable protections. Protected and exclusive fullscreen surfaces may not show an external overlay. FramePreset cannot guarantee that any game, anti-cheat software or organization permits it.
+
+FramePreset verifies the binary against the published SHA-256 digest for one of the two supported releases. It executes a temporary, verified copy outside the game or download directory so neighboring DLLs from those folders are not loaded. Select the console executable and CSVs from a local drive, not over a network, through a link, or under a redirected folder. The FramePreset source ZIP does not contain PresentMon. FramePreset does not place third-party components under its own license.
 
 For PID `1234`, the command is the following. The session name is unique per capture.
 
 ```text
-PresentMon.exe --process_id 1234 --session_name FramePreset-<unique> --v1_metrics --output_stdout --no_console_stats --no_track_input --terminate_on_proc_exit --timed 1800 --terminate_after_timed
+PresentMon.exe --process_id 1234 --session_name FramePreset-<unique> --v1_metrics --output_stdout --no_console_stats --no_track_input --terminate_on_proc_exit
 ```
 
-FramePreset reads stdout without writing a capture file or sending data online. Capture stops when the game exits, when the user stops capture, or after 30 minutes. On normal closure FramePreset stops only its own ETW session and collection process; it never terminates the game. Some Windows permissions or renderer configurations may prevent live capture. FramePreset does not try to bypass those restrictions. You can import an existing CSV without installing PresentMon.
+FramePreset reads stdout without writing a capture file or sending data online. The automatic session has no fixed time limit. Its collector stops when the app exits, the foreground target changes, or the user stops the overlay. On normal closure FramePreset stops only its own ETW session and collection process; it never terminates the game. Some Windows permissions or renderer configurations may prevent live capture. FramePreset does not try to bypass those restrictions. You can import an existing CSV without installing PresentMon.
 
 ## Metrics and limitations
 

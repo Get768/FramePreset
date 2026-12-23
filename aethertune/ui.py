@@ -11,7 +11,8 @@ from .state import Preferences
 from .i18n import AUTO, LANGUAGES, Translator, exception_text
 from .configs import ConfigService
 from .hardware import HardwareSampler, inspect_system, pressure_hints
-from .telemetry import PresentMonCapture, analyze_csv
+from .telemetry import PresentMonCapture
+from .auto_capture import AutoCapture
 from .overlay import Overlay, Hotkeys
 from .power import PowerSession
 from .workbench import WorkbenchPages
@@ -40,9 +41,10 @@ class App(WorkbenchPages, CapturePages):
         self.service=ConfigService(base)
         self.power=PowerSession(base)
         self.hw=HardwareSampler()
-        self.capture_gate=threading.Lock()
-        self.capture_stop_requested=threading.Event()
         self.capture=PresentMonCapture()
+        self.auto_capture=AutoCapture(self.capture,allow_provider=not qa)
+        self.auto_hud_active=False
+        self._auto_generation=0
         self.overlay=Overlay(root,self.prefs.values,qa_preview=qa)
         self.overlay.tr=self.tr
         self.hotkeys=None
@@ -65,8 +67,6 @@ class App(WorkbenchPages, CapturePages):
         self.last_notice="Ready"
         self.shell_labels=[]
         self.trace_pid=tk.StringVar(root)
-        self.trace_exe=tk.StringVar(root)
-        self.side_tag=tk.StringVar(root)
         self.power_rows={}
         self.power_current=None
         self.page_widgets={}
@@ -228,15 +228,26 @@ class App(WorkbenchPages, CapturePages):
             v=self.hw_values.get("cpu_percent")
             if v is not None:
                 self.hist.append(v)
-            snap=self.capture.snapshot()
+        if self.uptime==1 or self.uptime%2==0:
+            # Frame sources switch independently of the slower system sensor cadence.
             if self.active=="dashboard" and self.dash_pane=="summary":
                 self._update_overview()
             if self.active=="osd":
                 self.update_capture()
-            self.draw_overlay(snap)
+            if self.auto_hud_active:
+                self.draw_overlay()
         self.tim=self.root.after(125,self._poll)
     def draw_overlay(self, snapshot=None):
-        self.overlay.draw(snapshot or self.capture.snapshot(),self.hw_values,
+        if snapshot is None:
+            snapshot,target=self.auto_capture.view()
+            if target:
+                try:
+                    self.overlay.follow_window(target.hwnd)
+                except (OSError,tk.TclError) as error:
+                    self.stop_auto_overlay()
+                    self.error(error)
+                    return
+        self.overlay.draw(snapshot,self.hw_values,
                           recording_view=self.offline is not None,paused=self.display_paused)
 
     def toggle_display_pause(self):
@@ -293,6 +304,8 @@ class App(WorkbenchPages, CapturePages):
         tabs.pack(fill="x",pady=(0,12))
         for k,name in [("summary","Live metrics"),("detail","Hardware inventory")]:
             button(tabs,self.tr(name),lambda choice=k:self._overview_tab(choice),self.dash_pane==k).pack(side="left",padx=(0,7))
+        button(tabs,self.tr("Stop overlay" if self.auto_hud_active else "Start overlay"),
+               self.toggle_overlay,True).pack(side="right")
         if self.dash_pane=="detail":
             p=self.section("HARDWARE INVENTORY","System inventory","Readings come from Windows and available sensors. Unknown values stay blank.")
             self.actions(p,[("Refresh inventory",self.refresh_hardware,True)])
@@ -332,7 +345,7 @@ class App(WorkbenchPages, CapturePages):
         w.pack(anchor="w")
         self.page_widgets["pressure"]=w
         p=self.section("NEXT STEPS","Start here","Find an installed game or rehearse a change and rollback on an isolated sample.")
-        self.actions(p,[("Find games",lambda:self.page("games"),True),("Try a sample",lambda:self.open_demo("unreal"),False),("Set up FPS",lambda:self.page("osd"),False)])
+        self.actions(p,[("Find games",lambda:self.page("games"),True),("Try a sample",lambda:self.open_demo("unreal"),False),("FPS overlay",lambda:self.page("osd"),False)])
         self._update_overview()
     def _overview_tab(self,k):
         self.dash_pane=k
@@ -346,7 +359,7 @@ class App(WorkbenchPages, CapturePages):
         pw["cpu"].configure(text=fmt(h.get("cpu_percent"),"{:.0f} %"))
         pw["ram"].configure(text=fmt(h.get("ram_used_gib"),"{:.1f} GiB"))
         pw["gpu"].configure(text=fmt(h.get("gpu_percent"),"{:.0f} %"))
-        sn=self.capture.snapshot()
+        sn=self.auto_capture.snapshot()
         live=sn.status=="live" and not self.display_paused
         pw["fps"].configure(text=fmt(sn.fps if live else None,"{:.0f}"))
         status=self.tr("Display paused") if self.display_paused else self.tr(sn.detail)
@@ -413,6 +426,7 @@ class App(WorkbenchPages, CapturePages):
         self.overlay.close()
         if self.hotkeys:
             self.hotkeys.close()
-        with self.capture_gate:
-            self.capture.stop()
+        self._auto_generation+=1
+        self.auto_hud_active=False
+        self.auto_capture.stop(wait=True)
         self.root.destroy()

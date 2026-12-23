@@ -97,6 +97,8 @@ class CatalogTests(unittest.TestCase):
             app.active="settings"
             app.page=Mock()
             app.capture=Mock()
+            app.auto_capture=Mock()
+            app.auto_capture.view.return_value=(Mock(),None)
             app.hw_values={}
             app.offline=None
             app.display_paused=False

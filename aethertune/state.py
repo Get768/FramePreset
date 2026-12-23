@@ -9,7 +9,7 @@ from .i18n import AUTO, LANGUAGES, Message, exception_text
 BASE_SETTINGS = {
     "corner": "top-right", "size": 15, "opacity": 86, "margin": 22,
     "mode": "graph", "accent": "#00F0FF", "refresh": 1200,
-    "hotkey": "Alt+R", "portable_roots": [], "language": AUTO,
+    "hotkey": "Alt+R", "portable_roots": [], "language": AUTO, "presentmon_path": "",
 }
 COLORS = ("#00F0FF", "#00E676", "#FFB300", "#F4F4F6")
 def state_dir() -> Path:
@@ -56,6 +56,9 @@ def sanitize(data: object) -> dict:
             out[k] = min(hi,max(lo,v))
     vs=src.get("portable_roots")
     out["portable_roots"] = list(dict.fromkeys(v for v in vs[:16] if isinstance(v,str) and v and len(v)<=4096)) if isinstance(vs,list) else []
+    provider=src.get("presentmon_path")
+    if isinstance(provider,str) and len(provider)<=4096 and not any(ord(ch)<32 for ch in provider):
+        out["presentmon_path"]=provider
     return out
 
 class Preferences:

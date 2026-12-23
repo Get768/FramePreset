@@ -264,10 +264,12 @@ def _read_verified(exe):
     return b
 
 
-def _arguments(exe, pid, session):
-    return [str(exe), '--process_id', str(_pid(pid)), '--session_name', session, '--v1_metrics',
-            '--output_stdout', '--no_console_stats', '--no_track_input', '--terminate_on_proc_exit',
-            '--timed', '1800', '--terminate_after_timed']
+def _arguments(exe, pid, session, *, continuous=False):
+    args = [str(exe), '--process_id', str(_pid(pid)), '--session_name', session, '--v1_metrics',
+            '--output_stdout', '--no_console_stats', '--no_track_input', '--terminate_on_proc_exit']
+    if not continuous:
+        args.extend(('--timed', '1800', '--terminate_after_timed'))
+    return args
 
 
 class PresentMonCapture:
@@ -279,7 +281,7 @@ class PresentMonCapture:
         self._analysis = _Analysis()
         self._status, self._detail = 'idle', 'Capture has not started.'
 
-    def start(self, executable: str | Path, pid: int, *, confirmed: bool = False):
+    def start(self, executable: str | Path, pid: int, *, confirmed: bool = False, continuous: bool = False):
         if os.name != 'nt':
             raise TelemetryError('Live ETW capture is only available on Windows.')
         if confirmed is not True:
@@ -295,7 +297,7 @@ class PresentMonCapture:
                 # Execute only a verified copy in an otherwise empty directory; never trust PATH.
                 exe.write_bytes(data)
                 name = 'FramePreset-'+uuid.uuid4().hex
-                proc = subprocess.Popen(_arguments(exe,pid,name), stdin=subprocess.DEVNULL,
+                proc = subprocess.Popen(_arguments(exe,pid,name,continuous=continuous), stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=tmp.name,
                                         creationflags=subprocess.CREATE_NO_WINDOW, shell=False)
             except OSError as exc:
@@ -313,9 +315,9 @@ class PresentMonCapture:
                     while block := pipe.read(256):
                         err.append(block.decode('utf-8',errors='replace'))
             t = threading.Thread(target=drain, daemon=True); t.start()
-            threading.Thread(target=self._read, args=(run,err,t), daemon=True).start()
+            threading.Thread(target=self._read, args=(run,err,t,continuous), daemon=True).start()
 
-    def _read(self, run, err, err_reader):
+    def _read(self, run, err, err_reader, continuous):
         proc, name, exe, tmp, cleanup_gate = run
         fault = ''
         try:
@@ -335,7 +337,10 @@ class PresentMonCapture:
             if self._run is run:
                 self._status = 'error' if code or fault else 'stopped'
                 reason = ''.join(err).strip().replace('\x00', '')[-300:]
-                self._detail = (fault or reason or Message("PresentMon exited with code {code}. Check the PID and ETW permissions.", code=code)) if self._status == 'error' else 'Capture ended (game exited or 30-minute limit reached).'
+                if self._status == 'error':
+                    self._detail = fault or reason or Message("PresentMon exited with code {code}. Check the PID and ETW permissions.", code=code)
+                else:
+                    self._detail = 'Capture stopped.' if continuous else 'Capture ended (game exited or 30-minute limit reached).'
                 self._run = None
         with cleanup_gate:
             try:

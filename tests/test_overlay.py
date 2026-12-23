@@ -76,6 +76,20 @@ class OverlayTests(unittest.TestCase):
         self.assertNotEqual(_panel_size('fps',15,1),_panel_size('line',15,1))
         self.assertGreater(_panel_size('graph',15,1)[1],_panel_size('line',15,1)[1])
 
+    def test_follow_window_moves_between_monitors_without_jumping_to_shell(self):
+        hud=Overlay(Mock(),dict(BASE_SETTINGS)); hud.window=Mock()
+        hud._api=Mock(); hud.reposition=Mock()
+        first=(0,30,1920,1080)
+        second=(-1600,20,0,1000)
+        hud._api.work_area.side_effect=[first,first,second,None]
+        hud.follow_window(100)
+        hud.follow_window(100)
+        hud.follow_window(100)  # App was moved without changing its HWND.
+        hud.follow_window(0)    # Own window, shell, or no ordinary foreground.
+        hud.follow_window(100)  # App disappeared before native geometry query.
+        self.assertEqual(hud._target_work_area,second)
+        self.assertEqual(hud.reposition.call_count,2)
+
     def test_chart_preserves_peaks_and_scales_honestly(self):
         series = (0, float('nan'), 9., 67.5, 4., float('inf'))
         actual, top = _chart_series(series)

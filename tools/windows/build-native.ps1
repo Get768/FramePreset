@@ -21,7 +21,8 @@ function Invoke-Native([string]$File, [string[]]$Arguments) {
     & $File @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($File)) exited $LASTEXITCODE" }
 }
-function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, [int]$Seconds) {
+function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, [int]$Seconds,
+    [int[]]$AllowedExitCodes = @(0), [switch]$PassExitCode) {
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $File
     $psi.WorkingDirectory = $Directory
@@ -33,8 +34,32 @@ function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, 
             try { $process.Kill($true) } catch { }
             throw "$([IO.Path]::GetFileName($File)) did not finish in $Seconds seconds."
         }
-        if ($process.ExitCode -ne 0) { throw "$([IO.Path]::GetFileName($File)) exited $($process.ExitCode)." }
+        if ($process.ExitCode -notin $AllowedExitCodes) { throw "$([IO.Path]::GetFileName($File)) exited $($process.ExitCode)." }
+        if ($PassExitCode) { return $process.ExitCode }
     } finally { $process.Dispose() }
+}
+function Invoke-NativeHudAcceptance([string]$Python, [string]$SourceRoot, [string]$Report, [string]$Directory) {
+    $script = Join-Path $PSScriptRoot 'hud_acceptance.py'
+    if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { throw 'Required native HUD acceptance harness is missing.' }
+    try {
+        $exitCode = Start-Bounded -File $Python -Arguments @('-E','-s','-B',$script,'--source',$SourceRoot,'--report',$Report) `
+            -Directory $Directory -Seconds 120 -AllowedExitCodes @(0,77) -PassExitCode
+    } catch {
+        if (Test-Path -LiteralPath $Report -PathType Leaf) {
+            $diagnostic = (Get-Content -LiteralPath $Report -Raw).Replace($SourceRoot,'<source>').Replace($Directory,'<build>')
+            Write-Host $diagnostic.Substring(0,[Math]::Min(4000,$diagnostic.Length))
+        }
+        throw
+    }
+    $data = Get-Content -LiteralPath $Report -Raw | ConvertFrom-Json
+    if ($exitCode -eq 77) {
+        if ($data.status -ne 'skipped' -or -not $data.reason) { throw 'Native HUD acceptance skip had no valid reason.' }
+        Write-Warning ("Native foreground acceptance skipped: " + $data.reason)
+    } elseif ($data.status -ne 'passed' -or -not $data.stopped_cleanly -or -not $data.started_without_game_or_provider -or
+        $data.presentmon_launched -or @($data.observed_synthetic_pids | Select-Object -Unique).Count -ne 2) {
+        throw 'Native HUD acceptance did not record two distinct real foreground targets and a clean stop.'
+    }
+    return $data
 }
 function Get-VerifiedDownload([string]$Url, [string]$Path, [string]$Sha, [long]$Maximum, [long]$ExpectedLength = 0) {
     # GitHub's HTTPS release download redirects to its asset service.
@@ -124,6 +149,7 @@ try {
     Invoke-Native $buildPython @('-I','-m','pip','--isolated','--disable-pip-version-check','install','--timeout','20','--retries','1','--no-cache-dir','--require-hashes','--only-binary=:all:','--index-url','https://pypi.org/simple','-r',(Join-Path $PSScriptRoot 'requirements-win-build.txt'))
     Invoke-Native $buildPython @('-I','-m','pip','--isolated','check')
     Invoke-Native $buildPython @('-B','-m','unittest','discover','-s','tests','-q')
+    $nativeOverlay = Invoke-NativeHudAcceptance $buildPython $repo (Join-Path $work 'native-hud-acceptance.json') $work
     $version = [string](& $buildPython -B -c "from aethertune import __version__;print(__version__)")
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d{1,2}\.\d{1,2}\.\d{1,3}$') { throw 'Expected a three-part numeric FramePreset version.' }
 
@@ -216,6 +242,7 @@ try {
         sourceCommit = [string]$env:GITHUB_SHA; signed = $false; thirdPartyExecutablePresentMonIncluded = $false
         runtime = 'CPython 3.15.3 x64'; bundler = 'PyInstaller 6.22.3'; installer = 'Inno Setup 6.7.4'
         portable = $portableProof; installed = $receiptProof; uninstallRemovedApplication = $true; userDataSentinelPreserved = $true
+        nativeOverlay = $nativeOverlay
         liveCaptureTested = $false; realGameFilesTested = $false
     }
     $receiptPath = Join-Path $artifact 'build-receipt.json'

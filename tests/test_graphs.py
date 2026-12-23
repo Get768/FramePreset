@@ -42,10 +42,11 @@ class CapturePresentationTests(unittest.TestCase):
         app.tr=Translator("en-US")
         app.offline=None
         app.display_paused=False
-        app.capture=SimpleNamespace(snapshot=lambda: Snapshot(
+        app.auto_capture=SimpleNamespace(target=None,snapshot=lambda: Snapshot(
             "live","ETW: intervals between the game’s Present calls.",42,
             samples=1100,fps=144,avg_fps=119,low_1=85,low_01=64,
             frame_ms=6.9,history_ms=(6.1,7.2,6.9)))
+        app.auto_capture.view=lambda:(app.auto_capture.snapshot(), app.auto_capture.target)
         app.page_widgets={k:Mock() for k in ("capture_status","capture_metrics","capture_sub","capture_graph")}
         return app
 
@@ -63,7 +64,7 @@ class CapturePresentationTests(unittest.TestCase):
             app.display_paused=False
             app.update_capture()
             self.assertEqual(draw.call_args.args[1],(6.1,7.2,6.9))
-            app.capture.snapshot=lambda: Snapshot("stale","No recent frames. Stale FPS values are hidden.",42,
+            app.auto_capture.snapshot=lambda: Snapshot("stale","No recent frames. Stale FPS values are hidden.",42,
                                                  samples=1100,fps=144,history_ms=(6.1,7.2,6.9))
             app.update_capture()
             self.assertEqual(draw.call_args.args[1],())

@@ -22,7 +22,7 @@ The interface supports English, Russian, Spanish, Brazilian Portuguese, German, 
 
 - **Check the PC.** Inspect the CPU, GPU, memory, disks and display. Watch live CPU/RAM readings and available sensors. A dash means no reading. [Hardware and game discovery](docs/inventory-and-discovery.md).
 - **Tune a supported game.** Four graphics presets adjust settings already recorded by **Frostpunk 2 (Steam)**. **Hollow Knight (Steam)** exposes a manual Unity job-worker limit. Other titles are monitor-only; matching an engine name does not authorize edits. The read-only inspector also handles JSON, XML, INI/CFG and simple YAML. [Profiles, file formats and rollback](docs/CONFIGS.md).
-- **Measure frame pacing.** FramePreset draws its own external overlay with FPS, rolling average, 1% and 0.1% lows, and a frame-time graph for a selected PID. Live capture needs official **PresentMon Console x64 2.3.1 or 2.6.1**; CSV analysis does not. Use a windowed or borderless game on the primary display. Pause the display without stopping capture. Recorded CSV charts are labeled separately and never used as live FPS. [Capture and metric definitions](docs/TELEMETRY.md).
+- **Start the HUD with one click.** Choose **Start overlay** and switch to a game or desktop app. FramePreset draws its own external HUD and follows the active window without asking for a PID. An available, verified **PresentMon Console x64 2.3.1 or 2.6.1** can supply FPS, lows and frame times; without it or without valid frames, the HUD shows available system metrics only. Use windowed or borderless applications. The HUD follows the foreground app to its monitor. Protected or exclusive fullscreen surfaces may not display the HUD. CSV playback is separate from live capture. [Capture and metric definitions](docs/TELEMETRY.md).
 - **Use a temporary power plan.** Select an existing Windows plan. FramePreset records the previous one before switching. If another program later changes the plan, automatic rollback stops instead of overwriting that choice.
 
 FramePreset does not inject code into games, change drivers or registry keys, stop services, or purge shader caches. It cannot guarantee that a publisher allows overlays. It does not force upscalers or frame generation into games that do not support them. Local preferences and backups live under `%LOCALAPPDATA%\FramePreset`.
@@ -35,7 +35,8 @@ aethertune/__main__.py            Desktop and diagnostic entry points
 aethertune/ui.py, theme.py        Dashboard, navigation and settings
 aethertune/i18n.py, locales/      Locale selection and UTF-8 message catalogs
 aethertune/workbench.py           Game library, config review and rollback UI
-aethertune/capture_ui.py          Live capture and recorded trace controls
+aethertune/capture_ui.py          One-click HUD and recorded trace controls
+aethertune/auto_capture.py        Foreground detection and owned collector lifecycle
 aethertune/graphs.py              Measured-sample chart geometry
 aethertune/hardware.py            Win32, DXGI, CIM and optional sensors
 aethertune/games.py               Launcher manifests and engine evidence
