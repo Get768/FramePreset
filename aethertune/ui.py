@@ -410,6 +410,11 @@ class App(WorkbenchPages, CapturePages):
     def close(self):
         if self.closing:
             return
+        if "power-elevation" in self.jobs:
+            self.notice("Finish the Windows administrator request before closing FramePreset.")
+            return
+        if not self.priority_close():
+            return
         try:
             if self.power.owned and os.name=="nt":
                 try:

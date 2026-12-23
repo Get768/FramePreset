@@ -6,7 +6,8 @@
 - Configuration files: encoding, byte-order marks, CRLF, duplicate keys, bounds, approved paths and backup integrity. Digest mismatches detected at validation block edits and rollback. Close the game and other editors; unrelated writers are not locked out.
 - UI handlers: an isolated sample passes through preview, cancellation, confirmed application and exact restoration. Selecting another game drops the previous plan.
 - Telemetry: the PresentMon v1 format, distinct PIDs and swapchains, rolling FPS, 1% and 0.1% lows, stale signals, and refusal to start an unrecognized tool. The example recording is explicitly synthetic.
-- Test power backend: interleaved instances, external conflicts and restoring only the plan owned by the closing instance. No test changed a real Windows power scheme.
+- Test power backend: interleaved instances, external conflicts and restoring only the plan owned by the closing instance. The optional administrator request uses mocked broker, UI-consent, read-back and rollback tests; they never change a real Windows power scheme.
+- Game process priority: synthetic installations and fake handles verify scoped consent, process identity, policy refusal and rollback. See the [opt-in single-child Windows test](PROCESS-PRIORITY.md); default tests do not modify any host process priority.
 - CLI: version, help, import diagnostics and CSV analysis were exercised from a path containing spaces and non-ASCII characters.
 - Signal presentation: the dashboard and capture page graph measured samples only. Paused and stale views show no numeric frame data; recording and live paths are labeled separately.
 - Localization: identical UTF-8 catalog keys and named placeholders; Windows/POSIX locale matching and fallback; language persistence; localized safety prompts; Unicode text transfer through Tcl without a display. Commercial profile IDs, native numeric values and config bytes are unaffected.
@@ -26,6 +27,6 @@
    ```
 
    It checks focus and window hit testing without sending mouse input, starting a game or registering global shortcuts. The built-in GUI smoke also opens the actual HUD and verifies that pause and CSV replay hide a controlled synthetic trace.
-6. To test power recovery, record the starting plan, switch to another existing one, and restore it. An external change after switching must not be overwritten.
+6. For power recovery and explicit administrator approval, follow the [disposable Windows VM checklist](POWER-APPROVAL.md). UAC display and effective native plan changes are not proven by the mock tests.
 
 The portable suite and CLI passed on Linux. A desktop window, live Windows hardware and a real game were not available during that check. The source ZIP is not a prebuilt Windows application. The optional runtime packager's validation and layout checks were tested with controlled archives; a complete standalone build has not yet been run on Windows.

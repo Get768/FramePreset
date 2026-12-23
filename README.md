@@ -23,7 +23,8 @@ The interface supports English, Russian, Spanish, Brazilian Portuguese, German, 
 - **Check the PC.** Inspect the CPU, GPU, memory, disks and display. Watch live CPU/RAM readings and available sensors. A dash means no reading. [Hardware and game discovery](docs/inventory-and-discovery.md).
 - **Tune a supported game.** Four graphics presets adjust settings already recorded by **Frostpunk 2 (Steam)**. **Hollow Knight (Steam)** exposes a manual Unity job-worker limit. Other titles are monitor-only; matching an engine name does not authorize edits. The read-only inspector also handles JSON, XML, INI/CFG and simple YAML. [Profiles, file formats and rollback](docs/CONFIGS.md).
 - **Start the HUD with one click.** Choose **Start overlay** and switch to a game or desktop app. FramePreset draws its own external HUD and follows the active window without asking for a PID. An available, verified **PresentMon Console x64 2.3.1 or 2.6.1** can supply FPS, lows and frame times; without it or without valid frames, the HUD shows available system metrics only. Use windowed or borderless applications. The HUD follows the foreground app to its monitor. Protected or exclusive fullscreen surfaces may not display the HUD. CSV playback is separate from live capture. [Capture and metric definitions](docs/TELEMETRY.md).
-- **Use a temporary power plan.** Select an existing Windows plan. FramePreset records the previous one before switching. If another program later changes the plan, automatic rollback stops instead of overwriting that choice.
+- **Use a temporary power plan.** Select an existing Windows plan. FramePreset records the previous one before switching. If another program later changes the plan, automatic rollback stops instead of overwriting that choice. Try the standard switch first. Optional administrator approval is limited to one explicit switch between installed Windows stock plans; FramePreset itself is not elevated. [Approval and recovery](docs/POWER-APPROVAL.md).
+- **Adjust one game's process priority.** Select and confirm a verified supported process explicitly. FramePreset uses standard-user rights, changes only Normal to Above normal, and can undo the temporary change. [Scope and verification](docs/PROCESS-PRIORITY.md).
 
 FramePreset does not inject code into games, change drivers or registry keys, stop services, or purge shader caches. It cannot guarantee that a publisher allows overlays. It does not force upscalers or frame generation into games that do not support them. Local preferences and backups live under `%LOCALAPPDATA%\FramePreset`.
 
@@ -44,6 +45,8 @@ aethertune/configs.py             Profiles, validation, backups and restoration
 aethertune/telemetry.py           PresentMon input and frame statistics
 aethertune/overlay.py             External HUD and global shortcuts
 aethertune/power.py, state.py     Power-session journal and local preferences
+aethertune/power_elevation.py    Fixed Windows powercfg approval boundary
+aethertune/process_priority.py  Verified one-process priority read, apply and restore
 tests/                           Isolated regression tests
 tools/                           Optional packaging, icon generator and GUI smoke
 ```

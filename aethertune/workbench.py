@@ -1,10 +1,13 @@
 """Inventory, guarded file editor, backup ledger and session power preferences."""
+import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from .theme import *
 from .games import discover
 from .i18n import Message, exception_text
+from .power_elevation import STANDARD_SCHEMES, UNCONFIRMED
+from .priority_ui import PriorityPages
 
 PRESETS={"max_fps":"Competitive","balanced":"Balanced","potato":"Low-end","visual":"Cinematic"}
 EXPLAIN={"sg.ResolutionQuality":"Internal render scale. Lower values reduce sharpness.",
@@ -18,7 +21,7 @@ EXPLAIN={"sg.ResolutionQuality":"Internal render scale. Lower values reduce shar
 "sg.ReflectionQuality":"Reflection quality.","sg.FoliageQuality":"Foliage density.",
 "sg.ShadingQuality":"Shading quality.","job-worker-count":"Number of Unity job worker threads. More is not always faster."}
 
-class WorkbenchPages:
+class WorkbenchPages(PriorityPages):
     def page_games(self):
         p=self.section("CATALOG / LOCAL","Installed games",
             "FramePreset does not crawl entire drives. Add a game or library folder. Unknown titles are monitor-only.")
@@ -255,8 +258,43 @@ class WorkbenchPages:
             except (OSError,ValueError) as e:
                 self.error(e)
         self.actions(p,[("Restore entry",lambda:rollback("one"),True),("Restore profile",lambda:rollback("game"),False),("Restore all",lambda:rollback("all"),False)])
+    def _request_power_elevation(self, operation, target=None):
+        """Show a freshly read plan pair before invoking the one-purpose Windows broker."""
+        if "power-approval" in self.jobs or "power-elevation" in self.jobs:
+            return self.notice("A power plan request is already in progress.")
+        def get_preview():
+            return (self.power.preview_elevated_change(target) if operation=="change"
+                    else self.power.preview_elevated_restore())
+        def ask(preview):
+            if self.closing:
+                return
+            prompt=self.tr(
+                "Current plan: {source} ({source_id})\nRequested plan: {target} ({target_id})\nThe Windows administrator request applies only to this switch. FramePreset is not relaunched as administrator.",
+                source=preview.source_label,source_id=preview.source,target=preview.target_label,target_id=preview.target,
+            )
+            if not messagebox.askyesno(self.tr("Request administrator approval?"),prompt,parent=self.root):
+                return
+            def change():
+                try:
+                    self.power.apply_elevated(preview,confirmed=True)
+                except (ValueError,OSError,RuntimeError) as err:
+                    return err
+                return None
+            def done(err):
+                self.rerender("power")
+                if err is not None:
+                    self.error(err)
+                else:
+                    self.notice("Windows confirmed the requested power plan.")
+                    def refreshed(value):
+                        self.power_rows,self.power_current=value
+                        self.rerender("power")
+                    self.job("power",lambda:(self.power.plans(),self.power.active()),refreshed)
+            self.job("power-elevation",change,done)
+        self.job("power-approval",get_preview,ask)
+
     def page_power(self):
-        p=self.section("POWER / SESSION","Windows power plans","A temporary plan lasts until you restore it or close FramePreset normally. After a crash, use the recovery journal here. Higher performance can increase heat and battery use.")
+        p=self.section("POWER / SESSION","Windows power plans","FramePreset tries to restore the previous plan on normal exit without requesting administrator access. Use the recovery journal if Windows cannot restore it. Higher performance can increase heat and battery use.")
         def read():
             self.notice("Reading installed power plans…")
             def done(value):
@@ -280,6 +318,9 @@ class WorkbenchPages:
                 except (ValueError,OSError,RuntimeError) as e:
                     self.error(e)
             self.actions(p,[("Use temporarily",switch,True)])
+            if os.name=="nt" and self.power_current in STANDARD_SCHEMES:
+                self.actions(p,[("Request administrator approval",lambda:self._request_power_elevation("change",names[value.get()]),False)])
+                readable(p,self.tr("Use the standard switch first. Administrator approval is optional and is limited to installed Windows stock plans.")).pack(anchor="w",pady=4)
         try:
             pending=self.power.pending()
         except (OSError,ValueError,RuntimeError) as e:
@@ -297,8 +338,22 @@ class WorkbenchPages:
                 except (ValueError,OSError,RuntimeError) as e:
                     self.error(e)
             def forget():
-                if messagebox.askyesno(self.tr("Discard recovery entry?"),self.tr("Keep the current Windows plan and discard only FramePreset's journal?"),parent=self.root):
-                    self.power.forget()
-                    self.page("power")
-            self.actions(p,[("Restore plan",restore,True),("Discard entry",forget,False)])
-        self.section("POLICY / SAFE DEFAULTS","No system cleanup tweaks","FramePreset does not stop services or browsers, purge standby memory or shader caches, change driver settings, or request administrator rights.")
+                if "power-elevation" in self.jobs or "power-approval" in self.jobs:
+                    return self.notice("A power plan request is already in progress.")
+                prompt=(UNCONFIRMED if pending.get("elevation_pending") else
+                        "Keep the current Windows plan and discard only FramePreset's journal?")
+                if messagebox.askyesno(self.tr("Discard recovery entry?"),self.tr(prompt),parent=self.root):
+                    try:
+                        self.power.forget()
+                        self.page("power")
+                    except (ValueError,OSError,RuntimeError) as err:
+                        self.error(err)
+            if pending.get("elevation_pending"):
+                readable(p,self.tr(UNCONFIRMED)).pack(anchor="w",pady=4)
+                self.actions(p,[("Discard entry",forget,False)])
+            else:
+                self.actions(p,[("Restore plan",restore,True),("Discard entry",forget,False)])
+                if os.name=="nt" and pending["before"] in STANDARD_SCHEMES and pending["after"] in STANDARD_SCHEMES:
+                    self.actions(p,[("Restore with administrator approval",lambda:self._request_power_elevation("restore"),False)])
+        self.page_priority_controls()
+        self.section("POLICY / SAFE DEFAULTS","No system cleanup tweaks","FramePreset does not stop services or browsers, purge standby memory or shader caches, or change driver settings. Only an explicitly approved Windows power plan command can request elevation.")
