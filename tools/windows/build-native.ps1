@@ -135,11 +135,11 @@ try {
     if (Test-Path -LiteralPath $sourceLocales -PathType Container) {
         $localeCount = @(Get-ChildItem -LiteralPath $sourceLocales -File -Filter '*.json').Count
         if ($localeCount -eq 0 -or $localeCount -gt 40) { throw 'Invalid source locale roster.' }
-        $make += @('--add-data', 'aethertune/locales:aethertune/locales')
+        $make += @('--add-data', "${sourceLocales}:aethertune/locales")
     }
     $icon = Join-Path $repo 'assets\framepreset.ico'
     if (Test-Path -LiteralPath $icon -PathType Leaf) {
-        $make += @('--icon',$icon,'--add-data','assets/framepreset.ico:assets')
+        $make += @('--icon',$icon,'--add-data',"${icon}:assets")
     }
     $make += (Join-Path $PSScriptRoot 'desktop_entry.py')
     Invoke-Native $buildPython $make
