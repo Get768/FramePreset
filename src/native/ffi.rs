@@ -81,6 +81,7 @@ extern "system" {
     pub fn SetProcessDPIAware() -> i32;
     pub fn IsIconic(w: HWND) -> i32;
     pub fn IsWindowVisible(w: HWND) -> i32;
+    pub fn EnableWindow(w: HWND, enable:i32)->i32;
     pub fn GetForegroundWindow() -> HWND;
     pub fn AllowSetForegroundWindow(pid:u32)->i32;
     pub fn GetShellWindow() -> HWND;

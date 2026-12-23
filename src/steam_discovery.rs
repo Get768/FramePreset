@@ -440,7 +440,7 @@ fn single_link(file: &File) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-fn single_link(file: &File) -> io::Result<bool> {
+fn windows_file_identity(file: &File) -> io::Result<Option<(u32, u32, u32)>> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     #[repr(C)]
@@ -464,7 +464,12 @@ fn single_link(file: &File) -> io::Result<bool> {
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
     if ok == 0 { return Err(io::Error::last_os_error()); }
     let info = unsafe { info.assume_init() };
-    Ok(info.attributes & 0x400 == 0 && info.link_count == 1)
+    Ok((info.attributes & 0x400 == 0 && info.link_count == 1).then_some((info.volume, info.index_hi, info.index_lo)))
+}
+
+#[cfg(windows)]
+fn single_link(file: &File) -> io::Result<bool> {
+    Ok(windows_file_identity(file)?.is_some())
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -1039,4 +1044,104 @@ mod tests {
     fn windows_default_discovery_does_not_run_on_posix() {
         assert!(windows_steam_client_hints().is_empty());
     }
+}
+
+// Fresh verification of one selected row, never another library scan.
+#[cfg(any(windows, test))]
+pub(crate) fn check_frostpunk2_preview(game: &GameCandidate) -> Result<(), ProfileStatus> {
+    const ID: u32 = 1601580;
+    let unverified = || ProfileStatus::MonitorOnly(ProfileConcern::ExecutableOrMarkerUnverified);
+    if game.app_id != ID { return Err(ProfileStatus::Unsupported); }
+    if !matches!(&game.profile, ProfileStatus::Verified { profile: SupportedProfile::Frostpunk2, .. }) {
+        return Err(match game.profile {
+            ProfileStatus::MonitorOnly(_) => game.profile.clone(),
+            _ => unverified(),
+        });
+    }
+    let apps = game.origin.library.join("steamapps");
+    if !is_selected_root(&game.origin.library)
+        || game.origin.manifest.parent() != Some(apps.as_path())
+        || game.origin.manifest.file_name().and_then(OsStr::to_str).and_then(manifest_appid) != Some(ID)
+        || game.local_path.parent() != Some(apps.join("common").as_path())
+    { return Err(unverified()); }
+    let bytes = read_preview_file(&game.origin.manifest, MAX_MANIFEST_BYTES).map_err(|_| unverified())?;
+    let info = parse_app(&bytes, ID).filter(|v| v.installed).ok_or_else(unverified)?;
+    if game.local_path != apps.join("common").join(&info.dir) || !exact_manifest_lines(&bytes, &info.dir) {
+        return Err(unverified());
+    }
+    let status = verify_profile(ID, &game.local_path);
+    if status == game.profile { Ok(()) } else {
+        Err(match status {
+            ProfileStatus::MonitorOnly(_) => status,
+            _ => unverified(),
+        })
+    }
+}
+
+// 0.9.3 additionally requires unique whole physical lines for these fields,
+// even if a shadowing copy appears in a nested object.
+#[cfg(any(windows, test))]
+fn exact_manifest_lines(bytes: &[u8], dir: &str) -> bool {
+    let Some(text) = decode(bytes) else { return false; };
+    let mut found = [false; 2];
+    let whitespace = [' ', '\t'];
+    for line in text.split(['\r', '\n']) {
+        let line = line.trim_matches(whitespace);
+        let Some((field, tail)) = line.strip_prefix('"').and_then(|v| v.split_once('"')) else { continue; };
+        let idx = match field.chars().map(|c| match c { 'ı' | 'İ' => 'i', 'ſ' => 's', _ => c.to_ascii_lowercase() }).collect::<String>().as_str() {
+            "appid" => 0,
+            "installdir" => 1,
+            _ => continue,
+        };
+        let body = tail.trim_start_matches(whitespace);
+        if body.len() == tail.len() { continue; }
+        let Some(value) = body.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else { continue; };
+        if value.is_empty() || value.contains('"') { continue; }
+        if value != ["1601580", dir][idx] || found[idx] { return false; }
+        found[idx] = true;
+    }
+    found == [true, true]
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+pub(crate) enum PreviewReadError { Unavailable, Limit }
+#[cfg(any(windows, test))]
+impl From<io::Error> for PreviewReadError {
+    fn from(_: io::Error) -> Self { Self::Unavailable }
+}
+
+#[cfg(all(unix, test))]
+fn preview_identity(file: &File) -> io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.nlink() == 1).then_some((meta.dev(), meta.ino())))
+}
+
+// Bounded read-only. Reopening detects ordinary replacement, not hostile ABA.
+#[cfg(any(windows, test))]
+pub(crate) fn read_preview_file(path: &Path, cap: usize) -> Result<Vec<u8>, PreviewReadError> {
+    use PreviewReadError::{Limit, Unavailable};
+    #[cfg(windows)]
+    use windows_file_identity as preview_identity;
+    #[cfg(not(any(windows, unix)))]
+    fn preview_identity(_file: &File) -> io::Result<Option<()>> { Ok(None) }
+    if cap > 512 * 1024 { return Err(Limit); }
+    let file = open_checked_file(path)?;
+    let identity = preview_identity(&file)?.ok_or(Unavailable)?;
+    let before = file.metadata()?;
+    let stamp = before.modified()?;
+    if before.len() > cap as u64 { return Err(Limit); }
+    let mut raw = Vec::with_capacity(before.len() as usize);
+    (&file).take(cap as u64 + 1).read_to_end(&mut raw)?;
+    if raw.len() > cap { return Err(Limit); }
+    if raw.len() as u64 != before.len() { return Err(Unavailable); }
+    let after = file.metadata()?;
+    let present = open_checked_file(path)?;
+    let present_meta = present.metadata()?;
+    if after.len() != before.len() || present_meta.len() != before.len()
+        || after.modified()? != stamp || present_meta.modified()? != stamp
+        || preview_identity(&file)? != Some(identity) || preview_identity(&present)? != Some(identity)
+    { return Err(Unavailable); }
+    Ok(raw)
 }

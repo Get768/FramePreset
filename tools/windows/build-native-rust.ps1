@@ -216,6 +216,38 @@ function Invoke-SteamInventorySmoke([string]$App, $Proof, $Fixture, [string]$Dir
     return [ordered]@{status='passed'; nativeInventoryRoute=$true; emptyLibraryCheck=$(if ($CheckEmpty) {'passed'} else {'not-run'})}
 }
 
+function Confirm-ReviewedPresetSmokeSource([string]$Source) {
+    $expected='62e21a2f6bd30e8d025693775996c94ebf2045ef57ce936fe9e6a1b4660b9b88'
+    $item=Get-Item -LiteralPath $Source
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $item.Length -lt 11496 -or $item.Length -gt 11754) { throw 'Unexpected fixture-bearing preset source type or size.' }
+    # Windows checkout may expand LF to CRLF. Pin the canonical exact source bytes containing the in-memory fixture.
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Source)).Replace("`r`n","`n"))
+    $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    if ($bytes.Length -ne 11496 -or $sha -ne $expected) { throw 'The preset renderer source or fixed synthetic fixture changed.' }
+    return $sha
+}
+function Invoke-PresetPreviewSmoke([string]$App,[string]$Directory,[ValidateSet('en-US','ru')][string]$Language,[switch]$CheckUsage) {
+    $profile=Join-Path $Directory ('Fresh preset smoke LocalAppData '+[Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($profile)
+    $saved=$env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA=$profile
+        # No path or user configuration is passed to the preset view. The built-in fixture is fixed in memory.
+        [void](Start-Bounded $App @('--preset-gui-smoke','--language',$Language) $Directory 20)
+        if ($CheckUsage) {
+            [void](Start-Bounded $App @('--preset-gui-smoke','--unexpected-smoke-argument') $Directory 20 @(2))
+        }
+        if (@(Get-ChildItem -LiteralPath $profile -Force).Count -ne 0) { throw 'The synthetic preset smoke wrote to its isolated profile.' }
+    } finally { $env:LOCALAPPDATA=$saved }
+    return [ordered]@{
+        status='passed'; language=$Language; nativeSyntheticRowsPainted=5; firstBefore='+003'; firstAfter='1'
+        readOnlyFieldsVerified=$true; isolatedLocalAppDataStayedEmpty=$true
+        unexpectedArgumentCheck=$(if ($CheckUsage) {'passed'} else {'not-run'})
+    }
+}
+
 $target = 'x86_64-pc-windows-msvc'; $pin = '1.85.1-' + $target
 $rustup = (Get-Command rustup.exe -CommandType Application).Source
 $pwsh = (Get-Process -Id $PID).Path
@@ -261,6 +293,11 @@ try {
     $steamProof=[ordered]@{status='not-applicable'; registryDiscoveryTested=$false; realSteamFilesTested=$false; pickerModalTested=$false}
     if ([version]$version -ge [version]'0.1.4') {
         $steamFixture=New-ReviewedSteamSmokeFixture (Join-Path $repo 'examples\steam-fixture') $work
+    }
+    $presetSourceSha=$null
+    $presetProof=[ordered]@{status='not-applicable'; realGameConfigsTested=$false; configWritesTested=$false}
+    if ([version]$version -ge [version]'0.1.5') {
+        $presetSourceSha=Confirm-ReviewedPresetSmokeSource (Join-Path $repo 'src\native\preset_ui.rs')
     }
     Invoke-Checked $rustup @('run',$pin,'cargo','fetch','--locked','--target',$target)
     $env:CARGO_NET_OFFLINE = 'true'
@@ -351,6 +388,14 @@ try {
             registryDiscoveryTested=$false; realSteamFilesTested=$false; pickerModalTested=$false; gameLaunchTested=$false
         }
     }
+    if ($null -ne $presetSourceSha) {
+        $presetProof=[ordered]@{
+            status='passed'; fixture='built-in, synthetic, no input path'; fixtureSource='src/native/preset_ui.rs'; fixtureSourceSha256=$presetSourceSha
+            portable=Invoke-PresetPreviewSmoke $portableApp $work 'en-US' -CheckUsage
+            installed=Invoke-PresetPreviewSmoke $installedApp $work 'ru'
+            realGameConfigsTested=$false; configWritesTested=$false; liveCaptureTested=$false
+        }
+    }
     if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf) -or -not (Test-Registered)) { throw 'Missing current-user shortcut or uninstall registration.' }
     $shell = New-Object -ComObject WScript.Shell
     if ($shell.CreateShortcut($shortcut).TargetPath -ne $installedApp) { throw 'The installed shortcut has an unexpected target.' }
@@ -371,6 +416,7 @@ try {
         nativeForegroundTargetSwitching=$focus; liveCaptureTested=$false; realGameFilesTested=$false
         offlineCsvAcceptance=$csvProof
         syntheticSteamInventoryAcceptance=$steamProof
+        syntheticPresetPreviewAcceptance=$presetProof
         baselinePerformanceComparison='not-run-by-this-build'; noClaimOfFeatureParity=$true
     }
     $receiptPath = Join-Path $deliverables 'build-receipt.json'; $sums = Join-Path $deliverables 'SHA256SUMS.txt'

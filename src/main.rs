@@ -6,6 +6,8 @@ mod frame_analysis;
 mod i18n;
 mod model;
 mod steam_discovery;
+mod preset_copy;
+mod preset_planner;
 #[cfg(windows)]
 mod native;
 
@@ -61,14 +63,15 @@ fn main() -> ExitCode {
     } else {None};
     let csv_smoke=if args.len()==2 && args[0]=="--csv-gui-smoke" {args[1].to_str().map(str::to_owned)}else{None};
     let steam_smoke=if args.len()==2 && args[0]=="--steam-gui-smoke" {Some(std::path::PathBuf::from(&args[1]))}else{None};
-    if !args.is_empty() && !smoke && fixtures.is_none() && csv_smoke.is_none() && steam_smoke.is_none() {
-        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE | --steam-self-test | --steam-gui-smoke LIBRARY] [--language LOCALE]");
+    let preset_smoke=args.len()==1 && args[0]=="--preset-gui-smoke";
+    if !args.is_empty() && !smoke && fixtures.is_none() && csv_smoke.is_none() && steam_smoke.is_none() && !preset_smoke {
+        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE | --steam-self-test | --steam-gui-smoke LIBRARY | --preset-gui-smoke] [--language LOCALE]");
         return ExitCode::from(2);
     }
     #[cfg(windows)]
     {
-        let test=smoke || fixtures.is_some() || csv_smoke.is_some() || steam_smoke.is_some();
-        match native::open(test,language,fixtures,csv_smoke,steam_smoke) {
+        let test=smoke || fixtures.is_some() || csv_smoke.is_some() || steam_smoke.is_some() || preset_smoke;
+        match native::open(test,language,fixtures,csv_smoke,steam_smoke,preset_smoke) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 if !test {
@@ -81,7 +84,7 @@ fn main() -> ExitCode {
     }
     #[cfg(not(windows))]
     {
-        let _ = (smoke,language,fixtures,csv_smoke,steam_smoke);
+        let _ = (smoke,language,fixtures,csv_smoke,steam_smoke,preset_smoke);
         eprintln!("The native desktop preview requires Windows x64.");
         ExitCode::from(2)
     }

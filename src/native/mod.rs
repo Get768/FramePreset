@@ -3,6 +3,7 @@ mod ffi;
 mod csv_file;
 mod csv_ui;
 mod steam_ui;
+mod preset_ui;
 
 use self::ffi::*;
 use crate::{design::{self, palette as p, Rect, Rgb}, model::{self, Counters}, i18n};
@@ -46,13 +47,14 @@ struct State {
     fixture_focus: Option<(u32,u32,bool)>,
     csv:csv_ui::Pane,
     steam:steam_ui::Pane,
+    preset:preset_ui::Pane,
 }
 
 impl State {
     fn new(allow_motion: bool, smoke: bool, language:usize, fixtures:Option<(u32,u32)>) -> Self {
         Self { main: null_mut(), button: null_mut(), selector:null_mut(),language,hud: null_mut(), target: None,
                placement: None, cpu: None, ram: None, past: None, motion: None,
-               allow_motion, error: None, smoke, fixture_focus:fixtures.map(|(a,b)|(a,b,false)), csv:csv_ui::Pane::default(), steam:steam_ui::Pane::default() }
+               allow_motion, error: None, smoke, fixture_focus:fixtures.map(|(a,b)|(a,b,false)), csv:csv_ui::Pane::default(), steam:steam_ui::Pane::default(), preset:preset_ui::Pane::default() }
     }
 }
 
@@ -78,7 +80,7 @@ unsafe fn system_language()->usize {
     0
 }
 
-pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, csv_smoke:Option<String>,steam_smoke:Option<std::path::PathBuf>) -> Result<(), String> {
+pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, csv_smoke:Option<String>,steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool) -> Result<(), String> {
     // All HWNDs and GDI resources below belong to this UI thread. RefCell borrows
     // are released before any call which can synchronously re-enter the window proc.
     unsafe {
@@ -118,7 +120,7 @@ pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, c
         }
         SendMessageW(selector,0x014E,language,0);
         with(|s|s.selector=selector);
-        if let Err(error)=csv_ui::setup(w,instance).and_then(|_|steam_ui::setup(w,instance)) {DestroyWindow(w);return Err(error);}
+        if let Err(error)=csv_ui::setup(w,instance).and_then(|_|steam_ui::setup(w,instance)).and_then(|_|preset_ui::setup(w,instance)) {DestroyWindow(w);return Err(error);}
         layout_control(w);
         tick_metrics();
         if SetTimer(w, T_SENSOR, 1000, null_mut()) == 0 {
@@ -134,7 +136,8 @@ pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, c
         if allow_motion && SetTimer(w, T_MOTION, design::FRAME_TIMER_MS, null_mut()) != 0 {
             with(|s| s.motion = Some(Instant::now()));
         }
-        if let Some(path)=steam_smoke {steam_ui::start(w,Some(path),true);}
+        if preset_smoke {preset_ui::smoke(w);}
+        else if let Some(path)=steam_smoke {steam_ui::start(w,Some(path),true);}
         else if let Some(path)=csv_smoke {csv_ui::start(w,path,None,true);}
         else if smoke && PostMessageW(w, WM_TOGGLE_TEST, 0, 0) == 0 {
             DestroyWindow(w);
@@ -179,7 +182,12 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             if let Err(detail) = toggle(w) { with(|s| s.error = Some(detail)); }
             InvalidateRect(w, null(), 0);
         }
-        0x0111 if (matches!(a as u16,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK) && (a>>16) as u16==0)
+        0x0111 if (matches!(a as u16,preset_ui::RUN|preset_ui::BACK) && (a>>16) as u16==0)
+            || (a as u16==preset_ui::CHOICE && (a>>16) as u16==1) => {
+            cancel_motion(w);
+            preset_ui::command(w,a as u16);
+        }
+        0x0111 if (matches!(a as u16,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN) && (a>>16) as u16==0)
             || (a as u16==steam_ui::LIST && (a>>16) as u16==1) => {
             cancel_motion(w);
             steam_ui::command(w,a as u16);
@@ -197,13 +205,15 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             }
         }
         0x0201 => { cancel_motion(w); return DefWindowProcW(w,msg,a,b); }
-        0x002B if matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK) && b != 0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
+        0x002B if matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK) && b != 0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
         WM_TIMER => match a {
             T_MOTION => tick_motion(w),
             T_SENSOR => {
                 if IsIconic(w) == 0 || with(|s| !s.hud.is_null()).unwrap_or_default() { tick_metrics(); }
             }
             T_FOREGROUND => follow(w),
+            preset_ui::TIMER=>preset_ui::poll(w),
+            preset_ui::SMOKE=>preset_ui::finish_smoke(w),
             steam_ui::TIMER=>steam_ui::poll(w),
             steam_ui::DEADLINE=>steam_ui::fail(w),
             csv_ui::TIMER=>csv_ui::poll(w),
@@ -225,6 +235,7 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             KillTimer(w, T_SENSOR); KillTimer(w, T_MOTION); KillTimer(w,T_SMOKE);
             KillTimer(w,csv_ui::TIMER); KillTimer(w,csv_ui::DEADLINE);
             KillTimer(w,steam_ui::TIMER); KillTimer(w,steam_ui::DEADLINE);
+            KillTimer(w,preset_ui::TIMER); KillTimer(w,preset_ui::SMOKE);
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(w,msg,a,b),
@@ -264,6 +275,7 @@ unsafe fn select_language(w:HWND,language:usize) {
     SetWindowTextW(w,utf16(c.title).as_ptr());
     csv_ui::relabel();
     steam_ui::relabel();
+    preset_ui::relabel();
     if !button.is_null() {
         SetWindowTextW(button,utf16(if hud.is_null(){c.start}else{c.stop}).as_ptr());
         InvalidateRect(button,null(),0);
@@ -439,6 +451,7 @@ unsafe fn layout_control(w: HWND) {
     }
     csv_ui::layout(w);
     steam_ui::layout(w);
+    preset_ui::layout(w);
 }
 
 unsafe fn rect_pixels(r: Rect, scale: u32) -> RECT {
@@ -518,6 +531,7 @@ unsafe fn paint_main(w: HWND) {
     }
     t(Rect::new(l.header.x+20,12,l.header.w-150,39),c0.header,13,true,p::MUTED);
     if ps.rect.bottom<=dp(w,66) { EndPaint(w,&ps); return; }
+    if preset_ui::visible() {preset_ui::paint(w,dc);EndPaint(w,&ps);return;}
     if steam_ui::visible() {steam_ui::paint(w,dc);EndPaint(w,&ps);return;}
     if csv_ui::visible() { csv_ui::paint(w,dc); EndPaint(w,&ps);return; }
     card(dc,l.hero,d,p::PANEL,design::CARD_RADIUS);
@@ -557,6 +571,7 @@ unsafe fn paint_button(w:HWND,item:&DRAWITEM) {
     card(item.dc,Rect::new(2,2,width-4,height-4),d,if pressed {p::ACCENT_PRESSED}else{p::ACCENT},design::CONTROL_RADIUS);
     let id=item.control as u16;
     let label=if item.control==u32::from(TOGGLE) {if is_active {copy().stop}else{copy().start}}
+        else if matches!(id,preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK){preset_ui::label(id)}
         else if matches!(id,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK){steam_ui::label(id)}
         else{csv_ui::label(id)};
     text(item.dc,Rect::new(0,0,width,height),d,label,14,true,p::ON_ACCENT,true);

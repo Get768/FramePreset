@@ -56,7 +56,7 @@ pub unsafe fn relabel(){
 }
 
 pub unsafe fn layout(w:HWND){
-    let steam=super::steam_ui::visible();
+    let steam=super::steam_ui::visible()||super::preset_ui::visible();
     let Some((c,show,b,retry))=with(|s|s.csv.controls.map(|c|(c,s.csv.visible,s.button,s.csv.file.is_some()))).flatten() else{return;};
     let l=logical(w);
     let r=l.hero;

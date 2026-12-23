@@ -24,7 +24,7 @@ pub struct Pane {
 }
 
 #[derive(Clone,Copy)]
-struct Controls {nav:HWND, scan:HWND, pick:HWND, back:HWND, list:HWND}
+struct Controls {nav:HWND, scan:HWND, pick:HWND, back:HWND, list:HWND, preview:HWND}
 
 #[repr(C)]
 struct Browse {
@@ -60,17 +60,28 @@ pub fn label(id:u16)->&'static str{
     }
 }
 pub fn visible()->bool {with(|s|s.steam.visible).unwrap_or(false)}
+pub fn set_visible(show:bool){with(|s|s.steam.visible=show);}
+unsafe fn selected_frostpunk()->Option<crate::steam_discovery::GameCandidate> {
+    use crate::steam_discovery::SupportedProfile;
+    let list=with(|s|s.steam.controls.map(|c|c.list)).flatten()?;
+    let selected=SendMessageW(list,0x0188,0,0);
+    if selected<0 {return None;}
+    with(|s|s.steam.rows.as_ref()?.games.get(selected as usize).filter(|g|
+        g.app_id==1601580&&matches!(g.profile,ProfileStatus::Verified{profile:SupportedProfile::Frostpunk2,..}))
+        .cloned()).flatten()
+}
 
 pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
-    let button=|id:u16,style:u32|CreateWindowExW(0,utf16("BUTTON").as_ptr(),utf16(label(id)).as_ptr(),
+    let button=|id:u16,style:u32|CreateWindowExW(0,utf16("BUTTON").as_ptr(),utf16(if id==super::preset_ui::OPEN{super::preset_ui::label(id)}else{label(id)}).as_ptr(),
         style,0,0,10,10,w,id as usize as Handle,instance,null_mut());
     let c=Controls {
         nav:button(NAV,0x5001_000B),scan:button(SCAN,0x4001_000B),pick:button(PICK,0x4001_000B),
         back:button(BACK,0x4001_000B),
+        preview:button(super::preset_ui::OPEN,0x4001_000B),
         list:CreateWindowExW(0x0200,utf16("LISTBOX").as_ptr(),utf16("").as_ptr(),0x4021_0101,
             0,0,10,10,w,LIST as usize as Handle,instance,null_mut()),
     };
-    if [c.nav,c.scan,c.pick,c.back,c.list].iter().any(|h|h.is_null()){
+    if [c.nav,c.scan,c.pick,c.back,c.list,c.preview].iter().any(|h|h.is_null()){
         return Err("Could not create the Steam inventory controls.".into());
     }
     SendMessageW(c.list,0x0030,GetStockObject(17) as usize,1);
@@ -80,23 +91,28 @@ pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
 pub unsafe fn relabel(){
     if let Some(c)=with(|s|s.steam.controls).flatten() {
         for (h,id) in [(c.nav,NAV),(c.scan,SCAN),(c.pick,PICK),(c.back,BACK)]{
-            SetWindowTextW(h,utf16(label(id)).as_ptr());InvalidateRect(h,null(),0);
+            SetWindowTextW(h,utf16(if id==super::preset_ui::OPEN{super::preset_ui::label(id)}else{label(id)}).as_ptr());InvalidateRect(h,null(),0);
         }
+        SetWindowTextW(c.preview,utf16(super::preset_ui::label(super::preset_ui::OPEN)).as_ptr());
         populate(c.list);
     }
 }
 pub unsafe fn layout(w:HWND){
     let Some((c,show,b,csv))=with(|s|s.steam.controls.map(|c|(c,s.steam.visible,s.button,super::csv_ui::visible_with_state(s)))).flatten() else{return;};
     let l=logical(w);let x=l.main.x+14;let y=l.main.y+82;
+    let preset=super::preset_ui::visible();
+    let can_preview=show&&!super::preset_ui::busy()&&selected_frostpunk().is_some();
     let mv=|hwnd:HWND,x:i32,y:i32,width:i32,height:i32|SetWindowPos(hwnd,null_mut(),dp(w,x),dp(w,y),dp(w,width),dp(w,height),0x14);
     mv(c.nav,12,132,(l.sidebar.w-24).max(28),38);
     if show {
         mv(c.scan,x,y,120,36);mv(c.pick,x+131,y,170,36);mv(c.back,x+312,y,169,36);
-        let room=(client(w).bottom*96/dpi(w) as i32-y-158).max(80);
+        let bottom=client(w).bottom*96/dpi(w) as i32;
+        let room=(bottom-y-if can_preview {202}else{158}).max(80);
+        mv(c.preview,x,bottom-106,195,36);
         mv(c.list,x,y+72,(l.main.w-28).max(12),room);
         if !b.is_null(){ShowWindow(b,0);}
     }
-    for (h,show) in [(c.nav,!csv&&!show),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show)] {
+    for (h,show) in [(c.nav,!csv&&!show&&!preset),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show),(c.preview,can_preview)] {
         ShowWindow(h,if show{5}else{0});
     }
 }
@@ -126,7 +142,12 @@ pub unsafe fn command(w:HWND,id:u16){
         }
         SCAN=>start(w,None,false),
         PICK=>{ if let Some(path)=choose(w){start(w,Some(path),false);} }
-        LIST=>{InvalidateRect(w,null(),0);}
+        id if id==super::preset_ui::OPEN=>{
+            if visible()&&!super::preset_ui::busy(){
+                if let Some(game)=selected_frostpunk(){super::preset_ui::open_selected(w,game);}
+            }
+        }
+        LIST=>{super::layout_control(w);InvalidateRect(w,null(),0);}
         _=>{}
     }
 }
