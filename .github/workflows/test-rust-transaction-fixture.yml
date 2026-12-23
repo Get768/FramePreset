@@ -1,0 +1,47 @@
+name: Test the Rust transaction fixture on Windows
+on:
+  push:
+    branches: [rust-transaction-fixture]
+    paths:
+      - '.github/workflows/test-rust-transaction-fixture.yml'
+      - '.gitattributes'
+      - 'LICENSE'
+      - 'src/**'
+      - 'fixtures/python-093.txt'
+      - 'tools/windows/test-rust-transaction-fixture.ps1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-rust-transaction-fixture
+  cancel-in-progress: false
+
+jobs:
+  held-handle:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-transaction-fixture'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Check out the selected reviewed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Require the named native Windows fixture result
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          ./tools/windows/test-rust-transaction-fixture.ps1
+          $code = $LASTEXITCODE
+          if ($code -eq 77) { throw 'Fixture prerequisite unavailable. See the skip receipt; no Windows test pass was recorded.' }
+          if ($code -ne 0) { throw 'The Windows transaction fixture did not pass.' }
+      - name: Upload the text-only fixture receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FramePreset-Windows-Transaction-Fixture-Receipt
+          path: ${{ runner.temp }}/framepreset-transaction-receipt.json
+          if-no-files-found: error
+          retention-days: 7

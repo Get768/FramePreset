@@ -1,0 +1,4 @@
+# Preserve reviewed synthetic source and fixture bytes in Windows checkouts.
+LICENSE -text
+fixtures/python-093.txt -text
+src/*.rs -text
