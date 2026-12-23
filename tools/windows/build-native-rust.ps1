@@ -15,17 +15,20 @@ function Invoke-Checked([string]$File, [string[]]$Arguments) {
     & $File @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($File)) exited $LASTEXITCODE." }
 }
-function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, [int]$Seconds, [int[]]$Allowed = @(0)) {
+function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, [int]$Seconds, [int[]]$Allowed = @(0), [switch]$CaptureStdout) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $File; $start.WorkingDirectory = $Directory; $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $CaptureStdout.IsPresent
     foreach ($arg in $Arguments) { [void]$start.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($start)
     try {
+        if ($CaptureStdout) { $stdout=$process.StandardOutput.ReadToEndAsync() }
         if (-not $process.WaitForExit($Seconds * 1000)) {
-            try { $process.Kill($true) } catch { }
+            try { $process.Kill($true); [void]$process.WaitForExit(3000) } catch { }
             throw "$([IO.Path]::GetFileName($File)) timed out after $Seconds seconds."
         }
         if ($process.ExitCode -notin $Allowed) { throw "$([IO.Path]::GetFileName($File)) exited $($process.ExitCode)." }
+        if ($CaptureStdout) { return $stdout.GetAwaiter().GetResult() }
         return $process.ExitCode
     } finally { $process.Dispose() }
 }
@@ -248,6 +251,51 @@ function Invoke-PresetPreviewSmoke([string]$App,[string]$Directory,[ValidateSet(
     }
 }
 
+function Confirm-ReviewedPreferenceTestSource([string]$Source) {
+    $expected='35e08f09359651d2ab81aa1c75835eaa74bd97b9d7f79f9fdff6c4a02fd9764f'
+    $item=Get-Item -LiteralPath $Source
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $item.Length -lt 15509 -or $item.Length -gt 15830) { throw 'Unexpected preference test source type or size.' }
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Source)).Replace("`r`n","`n"))
+    $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    if ($bytes.Length -ne 15509 -or $sha -ne $expected) { throw 'The reviewed native preference fixture changed.' }
+    return $sha
+}
+function Assert-PreferenceTestProof([string]$Stdout,[string]$TestName) {
+    $text=$Stdout.Replace("`r`n","`n")
+    $parent=[regex]::Escape($TestName)
+    $child=[regex]::Escape('native::preferences::tests::preference_child')
+    $summary='test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(\.[0-9]+)?s'
+    $start=[regex]::Matches($text,('(?m)^test '+$parent+' \.\.\.[ \t]*(ok)?[ \t]*$'))
+    if ($start.Count -ne 1 -or [regex]::Matches($text,'(?m)^running 1 test[ \t]*$').Count -ne 4 -or
+        [regex]::Matches($text,('(?m)^test '+$child+' \.\.\. ok[ \t]*$')).Count -ne 3 -or
+        [regex]::Matches($text,('(?m)^'+$summary+'[ \t]*$')).Count -ne 4 -or
+        $text -cnotmatch ('(?m)^'+$summary+'[ \t]*\s*\z') -or
+        (-not $start[0].Groups[1].Success -and [regex]::Matches($text,'(?m)^ok[ \t]*$').Count -ne 1)) {
+        throw 'Missing the native preference PASS for one parent and three isolated child runs.'
+    }
+}
+function Invoke-PreferenceRestartAcceptance([string]$Rustup,[string]$Pin,[string]$Target,[string]$Repository,[string]$Work) {
+    $testName='native::preferences::tests::restart_keeps_language'
+    $profile=Join-Path $Work ('Isolated preference test LocalAppData '+[Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($profile)
+    $saved=$env:LOCALAPPDATA
+    try {
+        # The Rust test constructs its own temp profile. Shield the normal Windows profiles independently.
+        $env:LOCALAPPDATA=$profile
+        $stdout=Start-Bounded $Rustup @('run',$Pin,'cargo','test','--target',$Target,'--locked','--offline','--jobs','2',
+            '--bin','FramePreset',$testName,'--','--exact','--ignored','--nocapture','--test-threads=1') $Repository 120 -CaptureStdout
+        Assert-PreferenceTestProof $stdout $testName
+        if (@(Get-ChildItem -LiteralPath $profile -Force).Count -ne 0) { throw 'The native test touched its substitute normal profile.' }
+    } finally { $env:LOCALAPPDATA=$saved }
+    return [ordered]@{
+        status='passed'; test=$testName; isolatedChildProcesses=3; nativePickerAndRestartVerified=$true
+        corruptFallbackAndFutureVersionPreserved=$true; substituteLocalAppDataStayedEmpty=$true
+        shippedExecutableRestartTested=$false; realUserProfilesTested=$false
+    }
+}
+
 $target = 'x86_64-pc-windows-msvc'; $pin = '1.85.1-' + $target
 $rustup = (Get-Command rustup.exe -CommandType Application).Source
 $pwsh = (Get-Process -Id $PID).Path
@@ -302,6 +350,12 @@ try {
     Invoke-Checked $rustup @('run',$pin,'cargo','fetch','--locked','--target',$target)
     $env:CARGO_NET_OFFLINE = 'true'
     Invoke-Checked $rustup @('run',$pin,'cargo','test','--target',$target,'--locked','--offline','--jobs','2')
+    $preferenceProof=[ordered]@{status='not-applicable'; realUserProfilesTested=$false}
+    if ([version]$version -ge [version]'0.1.6') {
+        $prefsSourceSha=Confirm-ReviewedPreferenceTestSource (Join-Path $repo 'src\native\preferences.rs')
+        $preferenceProof=Invoke-PreferenceRestartAcceptance $rustup $pin $target $repo $work
+        $preferenceProof.testSourceSha256=$prefsSourceSha
+    }
     Invoke-Checked $rustup @('run',$pin,'cargo','build','--release','--target',$target,'--locked','--offline','--jobs','2')
     if ((Read-Sha $lock) -ne $lockHash) { throw 'Cargo.lock unexpectedly changed.' }
     $app = Join-Path $staging 'FramePreset.exe'
@@ -417,6 +471,7 @@ try {
         offlineCsvAcceptance=$csvProof
         syntheticSteamInventoryAcceptance=$steamProof
         syntheticPresetPreviewAcceptance=$presetProof
+        nativePreferenceRestartAcceptance=$preferenceProof
         baselinePerformanceComparison='not-run-by-this-build'; noClaimOfFeatureParity=$true
     }
     $receiptPath = Join-Path $deliverables 'build-receipt.json'; $sums = Join-Path $deliverables 'SHA256SUMS.txt'

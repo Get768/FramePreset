@@ -6,6 +6,7 @@ mod frame_analysis;
 mod i18n;
 mod model;
 mod steam_discovery;
+mod prefs_model;
 mod preset_copy;
 mod preset_planner;
 #[cfg(windows)]

@@ -7,7 +7,7 @@ A separate native rewrite of FramePreset, not an update to the Python installer.
 - If a CSV includes several process IDs, enter the desired **CSV process ID** and choose **Apply PID**. Files being written, redirected locations and files over 64 MiB are not accepted. The preview does not edit game settings or supply the Python application's configuration profiles.
 - **Steam** opens a read-only library view. Scan the locally configured Steam client or choose one library folder. Results are catalog entries, not permission to change a game.
 - Select a verified **Frostpunk 2 (Steam)** row to open the read-only preset preview. Choose a preset and **Preview changes** to see current and proposed values with line numbers. No apply action is available and the preview does not predict an FPS gain.
-- The selector switches among English, Russian, Spanish, Brazilian Portuguese, German, French, Simplified Chinese, Japanese, Turkish and Polish for the current session. Startup uses the first supported Windows display language; other locales fall back to English.
+- The selector switches among English, Russian, Spanish, Brazilian Portuguese, German, French, Simplified Chinese, Japanese, Turkish and Polish . An explicit selector choice is saved in the Rust preview’s own Windows preference folder. Startup uses a saved choice, then your first supported Windows display language, then English.
 - The copper startup pulse is decorative, lasts at most 400 ms and is skipped when Windows disables client-area animation. The window and controls are ready without it.
 - Protected or exclusive fullscreen surfaces may not display an external overlay.
 
@@ -34,4 +34,4 @@ Use --steam-self-test from the source directory to scan the synthetic fixture. O
 
 The Windows --preset-gui-smoke command verifies the normal before/after renderer using built-in synthetic rows; it does not read Local AppData or an installed game. See [Frostpunk 2 preview scope](docs/FROSTPUNK-PREVIEW.md).
 
-See [parity and measurement gates](docs/PARITY.md). FramePreset's code and original assets are under the [MIT License](LICENSE).
+See [language preferences and isolated restart testing](docs/PREFERENCES.md) and [parity and measurement gates](docs/PARITY.md). FramePreset's code and original assets are under the [MIT License](LICENSE).

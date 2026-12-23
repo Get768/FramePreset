@@ -7,7 +7,7 @@ The Rust preview has a working dashboard and system-only external overlay. Do no
 | Desktop UX and HUD | Dashboard, startup motion, one button, live foreground and system data | Native clean Windows launch, focus/click-through tests across two ordinary apps, secondary monitors and common DPI settings; keyboard-only and reduced motion |
 | Frame data | Read-only native CSV import and a historical frame-time chart. Live HUD is system-only. | Verify native picker, local-drive validation, file-lock behavior, encodings and multi-PID selection on Windows. Port and verify optional pinned live capture separately |
 | Profiles and backups | Explicit read-only Frostpunk 2 Steam preview with exact proposed scalar values; no Apply or Restore action | Preserve existing verification, port other game adapters only after review, verify immutable backup validation, conflict detection and restartable rollback before enabling any writes |
-| Localization | Ten catalogs for dashboard, HUD and recording controls; runtime switch for the session | Persist explicit locale, localize future tools, and verify wide/CJK layouts on Windows |
+| Localization | Ten catalogs for dashboard, HUD and recording controls; runtime switch with a separate saved locale | Localize future tools and verify wide/CJK layouts on Windows |
 | Inventory and discovery | CPU/RAM plus an opt-in, read-only Steam inventory | Verify Steam client/library discovery on Windows; additional launchers, config inspectors and verified sensors remain separate |
 | Packaging | Buildable standalone source | Run clean Windows installer/uninstaller checks; do not overwrite existing user backups or state |
 

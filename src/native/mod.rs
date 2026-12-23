@@ -4,6 +4,7 @@ mod csv_file;
 mod csv_ui;
 mod steam_ui;
 mod preset_ui;
+mod preferences;
 
 use self::ffi::*;
 use crate::{design::{self, palette as p, Rect, Rgb}, model::{self, Counters}, i18n};
@@ -48,13 +49,15 @@ struct State {
     csv:csv_ui::Pane,
     steam:steam_ui::Pane,
     preset:preset_ui::Pane,
+    preferences:Option<preferences::Store>,
+    preference_error:bool,
 }
 
 impl State {
-    fn new(allow_motion: bool, smoke: bool, language:usize, fixtures:Option<(u32,u32)>) -> Self {
+    fn new(allow_motion: bool, smoke: bool, language:usize, fixtures:Option<(u32,u32)>, preferences:Option<preferences::Store>) -> Self {
         Self { main: null_mut(), button: null_mut(), selector:null_mut(),language,hud: null_mut(), target: None,
                placement: None, cpu: None, ram: None, past: None, motion: None,
-               allow_motion, error: None, smoke, fixture_focus:fixtures.map(|(a,b)|(a,b,false)), csv:csv_ui::Pane::default(), steam:steam_ui::Pane::default(), preset:preset_ui::Pane::default() }
+               allow_motion, error: None, smoke, fixture_focus:fixtures.map(|(a,b)|(a,b,false)), csv:csv_ui::Pane::default(), steam:steam_ui::Pane::default(), preset:preset_ui::Pane::default(), preferences, preference_error:false }
     }
 }
 
@@ -81,6 +84,17 @@ unsafe fn system_language()->usize {
 }
 
 pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, csv_smoke:Option<String>,steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool) -> Result<(), String> {
+    let store=if smoke{None}else{preferences::Store::production()};
+    open_impl(smoke,preferred,fixtures,csv_smoke,steam_smoke,preset_smoke,store,None)
+}
+
+struct PreferenceCheck {
+    #[cfg(test)] change:Option<usize>,
+    #[cfg(test)] expected:usize,
+}
+fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_smoke:Option<String>,
+             steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,store:Option<preferences::Store>,
+             preferences_check:Option<PreferenceCheck>)->Result<(),String>{
     // All HWNDs and GDI resources below belong to this UI thread. RefCell borrows
     // are released before any call which can synchronously re-enter the window proc.
     unsafe {
@@ -89,8 +103,9 @@ pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, c
         // SPI_GETCLIENTAREAANIMATION; default to no motion if the query fails.
         let allow_motion = SystemParametersInfoW(0x1042, 0,
             (&mut animation as *mut i32).cast(), 0) != 0 && animation != 0 && !smoke;
-        let language=preferred.map(|n|if n<i18n::SHIPPED{n}else{0}).unwrap_or_else(||system_language());
-        STATE.with(|cell| *cell.borrow_mut()=Some(State::new(allow_motion,smoke,language,fixtures)));
+        let system=if preferences_check.is_some(){0}else{system_language()};
+        let language=crate::prefs_model::choose(preferred,store.as_ref().and_then(preferences::Store::load),system);
+        STATE.with(|cell| *cell.borrow_mut()=Some(State::new(allow_motion,smoke,language,fixtures,store)));
         let instance = GetModuleHandleW(null());
         if instance.is_null() { return Err(os_error("Could not load application instance")); }
         register(APP, main_proc, instance)?;
@@ -129,6 +144,19 @@ pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, c
         }
         ShowWindow(w, 5);
         UpdateWindow(w); // The interface is ready before any decorative pulse.
+        #[cfg(test)]
+        if let Some(check)=preferences_check{
+            if let Some(change)=check.change{
+                SendMessageW(selector,0x014E,change,0);
+                SendMessageW(w,0x0111,usize::from(LANGUAGE)|(1usize<<16),selector as isize);
+                UpdateWindow(w);
+            }
+            let validated=with(|s|s.language==check.expected&&!s.preference_error).unwrap_or_default()
+                && SendMessageW(selector,0x0147,0,0)==check.expected as isize && IsWindowVisible(w)!=0;
+            DestroyWindow(w);
+            STATE.with(|cell|cell.borrow_mut().take());
+            return if validated{Ok(())}else{Err("Native language state or persistence check failed.".into())};
+        }
         if let Some((first,_))=fixtures {
             // Exact test-only fixture, and only while our test window owns the foreground.
             if GetForegroundWindow()==w { AllowSetForegroundWindow(first); }
@@ -269,7 +297,17 @@ unsafe fn tick_motion(w: HWND) {
     }
 }
 
+#[cfg(test)]
+fn test_preference_window(store:preferences::Store,change:Option<usize>,expected:usize)->Result<(),String>{
+    open_impl(true,None,None,None,None,false,Some(store),Some(PreferenceCheck{change,expected}))
+}
+
 unsafe fn select_language(w:HWND,language:usize) {
+    // Programmatic startup selection uses CB_SETCURSEL without CBN_SELCHANGE.
+    // Only the explicit choice event reaches this write path.
+    let store=with(|s|s.preferences.clone()).flatten();
+    let failed=store.as_ref().is_none_or(|file|file.save(language).is_err());
+    with(|s|s.preference_error=failed);
     let (button,hud)=with(|s|{s.language=language;(s.button,s.hud)}).unwrap_or((null_mut(),null_mut()));
     let c=copy();
     SetWindowTextW(w,utf16(c.title).as_ptr());
@@ -530,6 +568,15 @@ unsafe fn paint_main(w: HWND) {
         t(Rect::new(22,87,165,27),c0.overview,13,true,p::ACCENT);
     }
     t(Rect::new(l.header.x+20,12,l.header.w-150,39),c0.header,13,true,p::MUTED);
+    if with(|s|s.preference_error).unwrap_or_default(){
+        let notes=["Language changed for this session; it could not be saved.","Язык изменён на эту сессию. Сохранить настройки не удалось.",
+            "El idioma se cambió para esta sesión, pero no se pudo guardar.","Idioma alterado nesta sessão, mas não foi possível salvar.",
+            "Sprache für diese Sitzung geändert, aber nicht gespeichert.","Langue changée pour cette session, sans enregistrement.",
+            "语言已为本次会话切换，但无法保存。","このセッションの言語を変更しましたが、保存できませんでした。",
+            "Dil bu oturum için değişti ancak kaydedilemedi.","Język zmieniono na tę sesję, ale nie udało się go zapisać."];
+        let language=with(|s|s.language).unwrap_or(0);
+        t(Rect::new(l.header.x+20,46,l.header.w-150,18),notes[language],11,false,p::WARN);
+    }
     if ps.rect.bottom<=dp(w,66) { EndPaint(w,&ps); return; }
     if preset_ui::visible() {preset_ui::paint(w,dc);EndPaint(w,&ps);return;}
     if steam_ui::visible() {steam_ui::paint(w,dc);EndPaint(w,&ps);return;}
