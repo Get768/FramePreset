@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from .i18n import Message, exception_text
 import re
 import stat
 import tempfile
@@ -57,7 +58,7 @@ def _check_path(p, *, leaf=False, existing=True):
             s = part.lstat()
         except FileNotFoundError:
             if existing:
-                raise ConfigError("Path not found: " + part.name)
+                raise ConfigError(Message("Path not found: {name}", name=part.name))
             continue
         if stat.S_ISLNK(s.st_mode) or getattr(s, "st_file_attributes", 0) & 0x400:
             raise ConfigError("Links and reparse points are not supported.")
@@ -138,10 +139,10 @@ def _parse(txt, kind):
         if key is None:
             continue
         if key in slots:
-            raise ConfigError("Duplicate setting: " + key)
+            raise ConfigError(Message("Duplicate setting: {key}", key=key))
         vm = re.fullmatch(r"([+-]?\d+)([ \t]*(?:(?:;|#|//).*)?)", body[m.end():])
         if not vm or len(vm[1]) > 9:
-            raise ConfigError("Unexpected value for " + key + ". Automatic changes are blocked.")
+            raise ConfigError(Message("Unexpected value for {key}. Automatic changes are blocked.", key=key))
         slots[key] = (i, m.end(), m.end()+len(vm[1]), int(vm[1]))
     if kind == "unreal" and sections != 1:
         raise ConfigError("Exactly one [ScalabilityGroups] section is required.")
@@ -278,7 +279,7 @@ class ConfigService:
             result.update(writable=True, keys=keys, limits=limits,
                           presets=list(UE_PRESETS) if kind=="unreal" else [])
         except (OSError, ConfigError) as exc:
-            result["reason"] = str(exc)
+            result["reason"] = exception_text(exc)
         return result
 
     def _plan(self, root, config, engine, game_id, preset, edits):
@@ -296,7 +297,7 @@ class ConfigService:
             raise ConfigError("No settings were selected.")
         for k,v in edit.items():
             if k not in limits or type(v) is not int or not limits[k][0] <= v <= limits[k][1]:
-                raise ConfigError("Unsupported setting or value: " + str(k))
+                raise ConfigError(Message("Unsupported setting or value: {key}", key=str(k)))
             if k in slots:
                 i,start,end,old = slots[k]
                 if old != v:
@@ -309,7 +310,7 @@ class ConfigService:
                     lines.append(eol)
                 lines.append(k+"="+str(v)+(eol if tail else ""))
             else:
-                raise ConfigError("A missing setting was not added: " + k)
+                raise ConfigError(Message("A missing setting was not added: {key}", key=k))
         after = "".join(lines)
         raw2 = bom + after.encode(enc, "strict")
         if len(raw2)>MAX_CONFIG:
@@ -430,14 +431,14 @@ class ConfigService:
                 if target not in current:
                     current[target]=_sha(_read(target))
                 if current[target]!=meta["after_sha256"]:
-                    raise ConfigError("No files were restored because of a conflict in "+str(target))
+                    raise ConfigError(Message("No files were restored because of a conflict in {path}", path=target))
                 current[target]=meta["before_sha256"]
             done=0
             for r in sequence:
                 try:
                     self._restore_unlocked(r["id"]); done+=1
                 except (OSError,ConfigError) as exc:
-                    raise ConfigError(f"Restored {done} of {len(sequence)} entries. The remaining entries were not changed: {exc}") from exc
+                    raise ConfigError(Message("Restored {count} of {total} entries. The remaining entries were not changed: {detail}", count=done, total=len(sequence), detail=exception_text(exc))) from exc
             return done
 
     def create_demo(self, engine="unreal"):
@@ -472,7 +473,7 @@ _PROTECT = re.compile(r"passw|passwd|secret|token|credential|auth|api.?key|accou
 _ENUM = {"true","false","on","off","low","medium","high","ultra","epic","auto","native",
          "balanced","performance","quality","windowed","borderless","fullscreen","disabled","enabled"}
 
-def inspect_file(path: Path) -> str:
+def inspect_file(path: Path, tr=None) -> str:
     """Summarize recognized numeric/enum graphics fields without exposing unrelated values."""
     from xml.etree import ElementTree as ET
     path = _path(Path(path))
@@ -567,9 +568,11 @@ def inspect_file(path: Path) -> str:
             if sensitive_section: continue
             m=re.fullmatch(r'([A-Za-z0-9_.-]+)\s*(?:=\s*|\s+)("[^"]*"|[^;#\s]+)(?:\s*(?:;|#|//).*)?',st)
             if m: add(m[1],m[2].strip('"'))
-    head=f"{names[suffix]} · {encoding.upper()}{' BOM' if bom else ''} · {len(raw)} bytes · read-only"
-    if not found: return head+"\nNo recognized graphics values. Other data is not displayed."
-    rows=[f"{k}: "+(" / ".join(sorted(v)) if len(v)==1 else "multiple values") for k,v in sorted(found.items())]
+    render = tr or (lambda source, **fields: source.format(**fields))
+    head=render("{format} · {encoding} · {count} bytes · read-only",
+                format=names[suffix], encoding=encoding.upper()+(" BOM" if bom else ""), count=len(raw))
+    if not found: return head+"\n"+render("No recognized graphics settings found.")+" "+render("Read-only inspection; other values are hidden.")
+    rows=[f"{k}: "+(" / ".join(sorted(v)) if len(v)==1 else render("Multiple values")) for k,v in sorted(found.items())]
     return head+"\n"+"\n".join(rows[:32])+("\n…" if len(rows)>32 else "")
 
 ConfigService.inspect_file = staticmethod(inspect_file)

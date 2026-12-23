@@ -18,7 +18,8 @@ class CapturePages:
         p=self.section("FRAME / SIGNAL","Frame time","For live data, choose an official PresentMon Console x64 executable and enter the game's PID. Dashes mean no readings, not desktop FPS.")
         self.page_widgets["capture_status"]=readable(p,"")
         self.page_widgets["capture_status"].pack(anchor="w",pady=(5,2))
-        self.page_widgets["capture_metrics"]=label(p,"",size=13,bold=True,mono=True)
+        self.page_widgets["capture_metrics"]=readable(p,"")
+        self.page_widgets["capture_metrics"].configure(font=(FONT,13,"bold"),fg=TEXT)
         self.page_widgets["capture_metrics"].pack(anchor="w",pady=(3,2))
         self.page_widgets["capture_sub"]=readable(p,"")
         self.page_widgets["capture_sub"].pack(anchor="w",pady=(2,6))
@@ -27,14 +28,14 @@ class CapturePages:
         self.page_widgets["capture_graph"]=graph
         r=frame(p)
         r.pack(fill="x",pady=(9,1))
-        label(r,"Game PID",fg=DIM).pack(side="left",padx=(0,7))
+        label(r,self.tr("Game PID"),fg=DIM).pack(side="left",padx=(0,7))
         tk.Entry(r,textvariable=self.trace_pid,width=10,bg=RAISED,fg=TEXT,insertbackground=TEXT,relief="flat",font=(MONO,11)).pack(side="left",ipady=6,padx=(0,8))
-        button(r,"Choose PresentMon…",self.choose_pm).pack(side="left")
+        button(r,self.tr("Choose PresentMon…"),self.choose_pm).pack(side="left")
         if self.trace_exe.get():
             readable(p,Path(self.trace_exe.get()).name).pack(anchor="w")
         self.actions(p,[("Start capture",self.start_capture,True),("Stop",self.stop_capture,False),("Reset stats",self.reset_capture,False)])
         self.actions(p,[("Import CSV",self.read_trace,False),("Back to live",self.return_to_live,False)])
-        readable(p,"Find the PID under Task Manager → Details. Importing a CSV starts no process. Render latency is not total system latency.").pack(anchor="w",pady=6)
+        readable(p,self.tr("Find the PID under Task Manager → Details. Importing a CSV starts no process. Render latency is not total system latency.")).pack(anchor="w",pady=6)
         p=self.section("HUD / APPEARANCE","Overlay appearance","For windowed and borderless games on the primary display. Exclusive fullscreen and game restrictions may hide an external overlay.")
         cur=self.prefs.values
         variables={}
@@ -43,25 +44,29 @@ class CapturePages:
         for k,title_,mp,size in [("corner","Corner",CORNERS,18),("mode","Layout",MODES,14),("accent","Accent",ACCENTS,11),("hotkey","Shortcut",{"Alt+R":"Alt+R","F10":"F10"},9)]:
             col=frame(row)
             col.pack(side="left",padx=(0,10))
-            label(col,title_,size=9,fg=DIM).pack(anchor="w")
-            v=tk.StringVar(value=_inverse(mp,cur[k]))
-            variables[k]=(v,mp)
-            select(col,v,tuple(mp),size).pack(anchor="w",pady=3)
+            label(col,self.tr(title_),size=9,fg=DIM).pack(anchor="w")
+            choices=tuple(mp)
+            cb=select(col,tk.StringVar(),[self.tr(key) for key in choices],size)
+            cb.current(choices.index(_inverse(mp,cur[k])))
+            variables[k]=(cb,tuple(mp.values()))
+            cb.pack(anchor="w",pady=3)
         sliders={}
         row=frame(p)
         row.pack(fill="x")
         for k,ttl,lo,hi in [("size","Font size",10,28),("opacity","Opacity, %",25,100),("margin","Margin, px",0,160)]:
             col=frame(row)
             col.pack(side="left",padx=(0,18))
-            label(col,ttl,size=9,fg=DIM).pack(anchor="w")
+            label(col,self.tr(ttl),size=9,fg=DIM).pack(anchor="w")
             v=tk.IntVar(value=cur[k])
             sliders[k]=v
             tk.Scale(col,variable=v,from_=lo,to=hi,resolution=1,length=132,orient="horizontal",bg=PANEL,fg=CYAN,troughcolor=LINE,highlightthickness=0).pack()
         def apply():
             current=self.hotkeys is not None
             try:
-                for k,(v,mapping) in variables.items():
-                    self.prefs.values[k]=mapping[v.get()]
+                for k,(cb,values) in variables.items():
+                    index=cb.current()
+                    if index>=0:
+                        self.prefs.values[k]=values[index]
                 for k,v in sliders.items():
                     self.prefs.values[k]=v.get()
                 self.prefs.save()
@@ -74,10 +79,10 @@ class CapturePages:
                 self.error(e)
         self.actions(p,[("Save preferences",apply,False),("Show / hide overlay",self.toggle_overlay,True)])
         self.actions(p,[("Disable global shortcuts" if self.hotkeys else "Enable global shortcuts",lambda:self.set_hotkeys(not bool(self.hotkeys)),False)])
-        readable(p,"Toggle the overlay with the selected shortcut. Alt+Shift+R resets statistics. Other keystrokes are not monitored.").pack(anchor="w",pady=4)
+        readable(p,self.tr("Toggle the overlay with the selected shortcut. Alt+Shift+R resets statistics. Other keystrokes are not monitored.")).pack(anchor="w",pady=4)
         self.update_capture()
     def choose_pm(self):
-        path=filedialog.askopenfilename(parent=self.root,title="Official PresentMon Console x64 2.3.1 or 2.6.1",filetypes=[("Windows EXE","*.exe")])
+        path=filedialog.askopenfilename(parent=self.root,title=self.tr("Official PresentMon Console x64 2.3.1 or 2.6.1"),filetypes=[("Windows EXE","*.exe")])
         if path:
             self.trace_exe.set(path)
             self.rerender("osd")
@@ -92,7 +97,7 @@ class CapturePages:
             assert 0<pid<=0xffffffff
         except (ValueError,AssertionError):
             return self.error("Enter the running game's PID from Task Manager.")
-        if not messagebox.askyesno("Run PresentMon?",f"Start a local capture for PID {pid}? The executable digest is checked first. FramePreset will not request elevation.",parent=self.root):
+        if not messagebox.askyesno(self.tr("Run PresentMon?"),self.tr("Start a local capture for PID {pid}? The executable digest is checked first. FramePreset will not request elevation.",pid=pid),parent=self.root):
             return
         self.offline=None
         self.capture_stop_requested.clear()
@@ -114,7 +119,7 @@ class CapturePages:
         self.offline=None
         self.rerender("osd")
     def read_trace(self):
-        p=filedialog.askopenfilename(parent=self.root,title="Choose a PresentMon CSV (v1 metrics)",filetypes=[("CSV","*.csv"),("All files","*")])
+        p=filedialog.askopenfilename(parent=self.root,title=self.tr("Choose a PresentMon CSV (v1 metrics)"),filetypes=[("CSV","*.csv"),(self.tr("All files"),"*")])
         if not p:
             return
         try:
@@ -153,11 +158,11 @@ class CapturePages:
         if not pw.get("capture_status"):
             return
         s=self.offline or self.capture.snapshot()
-        src="CSV RECORDING" if self.offline is not None else "LIVE ETW"
-        pw["capture_status"].configure(text=f"{src}  ·  {s.detail}")
+        src=self.tr("CSV RECORDING" if self.offline is not None else "LIVE ETW")
+        pw["capture_status"].configure(text=f"{src}  ·  {self.tr(s.detail)}")
         fmt=lambda v,d=1: "—" if v is None else f"{v:.{d}f}"
-        pw["capture_metrics"].configure(text=f"FPS {fmt(s.fps,0)}    AVG {fmt(s.avg_fps,0)}    1% LOW {fmt(s.low_1,0)}    0.1% LOW {fmt(s.low_01,0)}")
-        pw["capture_sub"].configure(text=f"Frame: {fmt(s.frame_ms)} ms     Present-to-render complete: {fmt(s.render_latency_ms)} ms     Samples: {s.samples}     PID: {s.pid or '—'}")
+        pw["capture_metrics"].configure(text=self.tr("FPS {fps}   Avg {average}   1% low {low}   0.1% low {very_low}", fps=fmt(s.fps,0), average=fmt(s.avg_fps,0), low=fmt(s.low_1,0), very_low=fmt(s.low_01,0)))
+        pw["capture_sub"].configure(text=self.tr("Frame: {frame} ms · Present-to-render complete: {latency} ms · Samples: {count} · PID: {pid}", frame=fmt(s.frame_ms), latency=fmt(s.render_latency_ms), count=s.samples, pid=s.pid or "—"))
         c=pw["capture_graph"]
         c.delete("all")
         w=max(20,c.winfo_width())
@@ -172,4 +177,4 @@ class CapturePages:
                 pts.extend((i*(w-1)/(len(arr)-1),h-4-v/upper*(h-9)))
             c.create_line(*pts,fill=CYAN,width=2)
         else:
-            c.create_text(w/2,h/2,text="No frame samples",fill=MUTED,font=(FONT,9))
+            c.create_text(w/2,h/2,text=self.tr("No frame samples"),fill=MUTED,font=(FONT,9))

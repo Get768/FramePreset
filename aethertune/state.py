@@ -4,11 +4,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from .i18n import AUTO, LANGUAGES, Message, exception_text
 
 BASE_SETTINGS = {
     "corner": "top-right", "size": 15, "opacity": 86, "margin": 22,
     "mode": "graph", "accent": "#00F0FF", "refresh": 1200,
-    "hotkey": "Alt+R", "portable_roots": [],
+    "hotkey": "Alt+R", "portable_roots": [], "language": AUTO,
 }
 COLORS = ("#00F0FF", "#00E676", "#FFB300", "#F4F4F6")
 def state_dir() -> Path:
@@ -46,7 +47,7 @@ def sanitize(data: object) -> dict:
     out = dict(BASE_SETTINGS)
     for k, choices in {"corner":("top-left","top-right","bottom-left","bottom-right"),
                         "mode":("fps","line","graph"),"accent":COLORS,
-                        "hotkey":("Alt+R","F10")}.items():
+                        "hotkey":("Alt+R","F10"), "language":(AUTO,*LANGUAGES)}.items():
         if isinstance(src.get(k),str) and src[k] in choices:
             out[k]=src[k]
     for k,lo,hi in (("size",10,28),("opacity",25,100),("margin",0,160),("refresh",500,6000)):
@@ -66,7 +67,7 @@ class Preferences:
         except FileNotFoundError:
             obj={}
         except (ValueError, OSError, UnicodeError) as e:
-            self.warning="Could not read preferences: "+str(e)
+            self.warning=Message("Could not read preferences: {detail}", detail=exception_text(e))
             obj={}
         self.values=sanitize(obj)
     def save(self):

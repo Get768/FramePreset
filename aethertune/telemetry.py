@@ -17,6 +17,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from .i18n import Message, exception_text
 
 
 class TelemetryError(ValueError):
@@ -171,7 +172,7 @@ class _Analysis:
                 break
         note = 'Recorded CSV, not live.' if offline else 'ETW: intervals between the game’s Present calls.'
         if self.skipped:
-            note += f' Skipped rows: {self.skipped}.'
+            note = Message("{base} {extra}", base=Message(note), extra=Message("Skipped rows: {count}.", count=self.skipped))
         return Snapshot('offline' if offline else 'live', note, self.pid, key, n,
                         1000*i/recent_ms, 1000*n/sum(times), low(100), low(1000),
                         times[-1], stream.latency, times[-120:])
@@ -299,7 +300,7 @@ class PresentMonCapture:
                         if self._run is not run: continue
                         self._analysis.feed(line.decode('utf-8', errors='replace'), time.monotonic())
         except (OSError, TelemetryError) as exc:
-            fault = str(exc)
+            fault = exception_text(exc)
             self._end_session(run)
         code = proc.wait()
         err_reader.join(timeout=1)
@@ -307,7 +308,7 @@ class PresentMonCapture:
             if self._run is run:
                 self._status = 'error' if code or fault else 'stopped'
                 reason = ''.join(err).strip().replace('\x00', '')[-300:]
-                self._detail = (fault or reason or f'PresentMon exited with code {code}. Check the PID and ETW permissions.') if self._status == 'error' else 'Capture ended (game exited or 30-minute limit reached).'
+                self._detail = (fault or reason or Message("PresentMon exited with code {code}. Check the PID and ETW permissions.", code=code)) if self._status == 'error' else 'Capture ended (game exited or 30-minute limit reached).'
                 self._run = None
         with cleanup_gate:
             try:

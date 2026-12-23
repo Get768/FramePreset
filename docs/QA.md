@@ -8,10 +8,11 @@
 - Telemetry: the PresentMon v1 format, distinct PIDs and swapchains, rolling FPS, 1% and 0.1% lows, stale signals, and refusal to start an unrecognized tool. The example recording is explicitly synthetic.
 - Test power backend: interleaved instances, external conflicts and restoring only the plan owned by the closing instance. No test changed a real Windows power scheme.
 - CLI: version, help, import diagnostics and CSV analysis were exercised from a path containing spaces and non-ASCII characters.
+- Localization: identical UTF-8 catalog keys and named placeholders; Windows/POSIX locale matching and fallback; language persistence; localized safety prompts; Unicode text transfer through Tcl without a display. Commercial profile IDs, native numeric values and config bytes are unaffected.
 
 ## Native Windows checks still open
 
-1. Launch **FramePreset.cmd** on Windows x64 with Python 3.11+ and Tcl/Tk. Open each of the seven pages, check DPI scaling and try the global shortcuts. The display-backed integration script is `python -B tools/smoke_gui.py`; it creates only isolated samples.
+1. Launch **FramePreset.cmd** on Windows x64 with Python 3.11+ and Tcl/Tk. Open each of the seven pages, check DPI scaling and try the global shortcuts. Run `python -B -m aethertune --gui-smoke` to instantiate all seven pages and switch languages using only temporary preferences. The more extensive display-backed integration script, `python -B tools/smoke_gui.py`, creates only isolated samples. Check long French and German labels and glyph coverage for Chinese and Japanese at common Windows DPI settings.
 2. On the dashboard, open a sample profile and confirm the preview, cancel and rollback paths. Before testing an installed game, save its graphics settings in the game and close it. Confirm the full filename before applying.
 3. For a windowed game, choose its PID and an official PresentMon Console x64 build. Verify live ETW sampling, correct units, hotkeys, overlay click-through and focus. System policy, the game's renderer and anti-cheat rules can affect results.
 4. Compare device inventory and sensor values with Windows and the hardware vendor's tools. Missing sensors are normal; FramePreset does not install a driver.

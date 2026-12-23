@@ -6,6 +6,7 @@ import subprocess
 import uuid, contextlib
 from pathlib import Path
 from .state import atomic_json, bounded_json
+from .i18n import Message
 
 GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 def parse_plans(text: str):
@@ -31,7 +32,7 @@ def powercfg(*args: str) -> str:
     codepage=ctypes.windll.kernel32.GetOEMCP()
     text=cp.stdout.decode(f"cp{codepage}",errors="replace")
     if cp.returncode:
-        raise RuntimeError("powercfg: "+text.strip()[:400])
+        raise RuntimeError(Message("Windows rejected the power plan request: {detail}", detail=text.strip()[:400]))
     return text
 
 class PowerSession:

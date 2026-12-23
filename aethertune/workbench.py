@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from .theme import *
 from .games import discover
+from .i18n import Message, exception_text
 
 PRESETS={"max_fps":"Competitive","balanced":"Balanced","potato":"Low-end","visual":"Cinematic"}
 EXPLAIN={"sg.ResolutionQuality":"Internal render scale. Lower values reduce sharpness.",
@@ -22,17 +23,17 @@ class WorkbenchPages:
         p=self.section("CATALOG / LOCAL","Installed games",
             "FramePreset does not crawl entire drives. Add a game or library folder. Unknown titles are monitor-only.")
         self.actions(p,[("Scan library",self.scan,True),("Add folder",self.add_folder,False),("Forget folders",self.forget_folders,False)])
-        readable(p,self.scan_text).pack(anchor="w",pady=(8,0))
+        readable(p,self.tr(self.scan_text)).pack(anchor="w",pady=(8,0))
         tree=ttk.Treeview(p,columns=("name","launcher","engine","tune"),show="headings",height=7,selectmode="browse")
         for col,name,w in [("name","Game",225),("launcher","Source",110),("engine","Engine",130),("tune","Access",140)]:
-            tree.heading(col,text=name)
+            tree.heading(col,text=self.tr(name))
             tree.column(col,width=w,minwidth=60,anchor="w")
         tree.pack(fill="both",expand=True,pady=(8,3))
         for i,g in enumerate(self.games):
             gid=str(g.game_id).lower().removeprefix("steam:")
             mode="Monitor only" if g.protected or gid not in ("1601580","367520") else "Profile available"
-            tree.insert("", "end",iid=str(i),values=(g.name,g.launcher,g.engine,mode))
-        info=readable(p,"Select a game to see how its engine was identified.")
+            tree.insert("", "end",iid=str(i),values=(g.name,self.tr(g.launcher),self.tr(g.engine),self.tr(mode)))
+        info=readable(p,self.tr("Select a game to see how its engine was identified."))
         info.pack(anchor="w",pady=6)
         def selected():
             ids=tree.selection()
@@ -40,10 +41,10 @@ class WorkbenchPages:
         def detail(e=None):
             g=selected()
             if g:
-                data=f"{g.path}\nEngine: {g.engine} · confidence: {g.confidence}"
+                data=str(g.path)+"\n"+self.tr("Engine: {engine} · Confidence: {confidence}", engine=self.tr(g.engine), confidence=self.tr(g.confidence.title()))
                 evidence=getattr(g,"evidence","")
                 if evidence:
-                    data+="\n"+str(evidence)
+                    data+="\n"+self.tr(evidence)
                 info.configure(text=data)
         def open_game(*_):
             g=selected()
@@ -71,12 +72,12 @@ class WorkbenchPages:
         self.notice(self.scan_text)
         def done(games):
             self.games=games
-            self.scan_text=f"Games found: {len(games)}. Selected folders: {len(roots)}."
+            self.scan_text=Message("{games} games found · {folders} selected folders",games=len(games),folders=len(roots))
             self.notice(self.scan_text)
             self.rerender("games")
         self.job("games",lambda:discover(roots,include_launchers=True),done)
     def add_folder(self):
-        v=filedialog.askdirectory(parent=self.root,title="Choose a game or library folder",mustexist=True)
+        v=filedialog.askdirectory(parent=self.root,title=self.tr("Choose a game or library folder"),mustexist=True)
         if not v:
             return
         arr=self.prefs.values["portable_roots"]
@@ -92,7 +93,7 @@ class WorkbenchPages:
     def forget_folders(self):
         if not self.prefs.values["portable_roots"]:
             return self.notice("No additional folders are saved.")
-        if not messagebox.askyesno("Forget selected folders?","Only FramePreset's list will be cleared. Games and files are left untouched.",parent=self.root):
+        if not messagebox.askyesno(self.tr("Forget selected folders?"),self.tr("Only FramePreset's list will be cleared. Games and files are left untouched."),parent=self.root):
             return
         self.prefs.values["portable_roots"]=[]
         try:
@@ -103,28 +104,28 @@ class WorkbenchPages:
     def open_demo(self,engine):
         try:
             root,path,kind,gid=self.service.create_demo(engine)
-            self.target=(root,path,kind,gid,"Sample profile · "+("Unreal" if kind=="unreal" else "Unity"))
+            self.target=(root,path,kind,gid,Message("Sample profile · {engine}",engine="Unreal" if kind=="unreal" else "Unity"))
             self.prepared=None
             self.page("tuning")
             self.notice("This sample file is separate from all installed games.")
         except (ValueError,OSError) as e:
             self.error(e)
     def inspect_config_file(self):
-        path=filedialog.askopenfilename(parent=self.root,title="Open a file in read-only mode",filetypes=[("Configuration files","*.ini *.cfg *.config *.json *.xml *.yaml *.yml"),("All files","*")])
+        path=filedialog.askopenfilename(parent=self.root,title=self.tr("Open a file in read-only mode"),filetypes=[(self.tr("Configuration files"),"*.ini *.cfg *.config *.json *.xml *.yaml *.yml"),(self.tr("All files"),"*")])
         if not path:
             return
         try:
             from .configs import inspect_file
-            text=inspect_file(Path(path))
+            text=inspect_file(Path(path),self.tr)
         except (ValueError,OSError) as e:
             return self.error(e)
         w=tk.Toplevel(self.root)
-        w.title("FramePreset · file inspector")
+        w.title(self.tr("FramePreset · file inspector"))
         w.configure(bg=PANEL)
         w.geometry("720x470")
-        caption(w,"READ ONLY  /  "+Path(path).name).pack(anchor="w",padx=16,pady=12)
+        caption(w,self.tr("READ ONLY / {name}",name=Path(path).name)).pack(anchor="w",padx=16,pady=12)
         textview(w,text,height=14).pack(fill="both",expand=True,padx=16,pady=8)
-        button(w,"Close",w.destroy).pack(anchor="e",padx=16,pady=10)
+        button(w,self.tr("Close"),w.destroy).pack(anchor="e",padx=16,pady=10)
     def page_tuning(self):
         if not self.target:
             p=self.section("SELECT / PROFILE","Select a profile","Choose a supported game from your library or open a sample profile to try previews and backups without changing any game.")
@@ -134,17 +135,17 @@ class WorkbenchPages:
             return
         root,path,engine,gid,name=self.target
         info=self.service.inspect(root,path,engine,gid)
-        p=self.section("TARGET / APPROVED PATH",name,str(path))
+        p=self.section("TARGET / APPROVED PATH",self.tr(name) if isinstance(name,Message) else name,str(path),translate_data=False)
         self.actions(p,[("Switch profile",self.clear_target,False),("Inspect file",self.inspect_config_file,False)])
         if not info["writable"]:
-            readable(p,"Read only: "+info["reason"]).pack(anchor="w")
+            readable(p,self.tr("Read only: {reason}", reason=self.tr(info["reason"]))).pack(anchor="w")
             return
         p=self.section("EDIT / GRAPHICS","Graphics settings","FPS changes need to be measured. Close the game before applying a change.")
         if info["presets"]:
             row=frame(p)
             row.pack(fill="x",pady=(6,9))
             for k in info["presets"]:
-                button(row,PRESETS.get(k,k),lambda n=k:self.preview_config(n,None)).pack(side="left",padx=(0,5))
+                button(row,self.tr(PRESETS.get(k,k)),lambda n=k:self.preview_config(n,None)).pack(side="left",padx=(0,5))
         limits=info["limits"]
         keys=list(limits)
         if keys:
@@ -163,21 +164,21 @@ class WorkbenchPages:
                 v=info["keys"].get(k)
                 spin.configure(from_=lo,to=hi)
                 desired.set(str(v if v is not None else lo))
-                hint.configure(text=f"{EXPLAIN.get(k,'Engine quality setting.')} Range: {lo}–{hi}. Current: {v if v is not None else 'not set'}.")
+                hint.configure(text=self.tr("{description} Allowed range: {minimum}–{maximum}. Current: {current}.", description=self.tr(EXPLAIN.get(k,"Engine quality setting.")), minimum=lo, maximum=hi, current=v if v is not None else self.tr("Not set")))
             def manual():
                 try:
                     v=int(desired.get())
                 except ValueError:
                     return self.error("Enter a whole number within the allowed range.")
                 self.preview_config(None,{key.get():v})
-            button(editrow,"Preview",manual).pack(side="left",padx=8)
+            button(editrow,self.tr("Preview"),manual).pack(side="left",padx=8)
             cb.bind("<<ComboboxSelected>>",sync)
             sync()
             hint.pack(anchor="w",pady=(7,1))
         if self.prepared:
             plan=self.prepared
             p=self.section("REVIEW / DIFF","Review changes")
-            textview(p,plan.diff or "Values already match; nothing needs to be written.",height=min(12,max(3,len(plan.diff.splitlines())))).pack(fill="x",pady=8)
+            textview(p,plan.diff or self.tr("Values already match; nothing needs to be written."),height=min(12,max(3,len(plan.diff.splitlines())))).pack(fill="x",pady=8)
             if plan.changed:
                 self.actions(p,[("Back up and apply",self.commit_config,True),("Cancel",self.cancel_config,False)])
     def clear_target(self):
@@ -200,7 +201,7 @@ class WorkbenchPages:
         plan=self.prepared
         if not plan or not plan.changed:
             return
-        if not messagebox.askyesno("Apply changes?","Back up and modify only this file?\n\n"+str(plan.config),parent=self.root):
+        if not messagebox.askyesno(self.tr("Apply changes?"),self.tr("Back up and modify only this file?")+"\n\n"+str(plan.config),parent=self.root):
             return
         try:
             self.service.apply(plan)
@@ -214,19 +215,19 @@ class WorkbenchPages:
         try:
             rows=self.service.list_backups()
         except (ValueError,OSError) as e:
-            readable(p,str(e)).pack()
+            readable(p,self.tr(exception_text(e))).pack()
             return
         if not rows:
-            readable(p,"No backups yet. FramePreset saves the original before the first confirmed edit.").pack(anchor="w",pady=10)
+            readable(p,self.tr("No backups yet. FramePreset saves the original before the first confirmed edit.")).pack(anchor="w",pady=10)
             return
         tree=ttk.Treeview(p,columns=("time","profile","file","state"),show="headings",height=min(9,max(3,len(rows))))
         for k,name,width in [("time","Date (UTC)",155),("profile","Profile",90),("file","File",175),("state","State",110)]:
-            tree.heading(k,text=name)
+            tree.heading(k,text=self.tr(name))
             tree.column(k,width=width,minwidth=60)
         tree.pack(fill="x",pady=8)
         for i,r in enumerate(rows):
-            tree.insert("","end",iid=str(i),values=(r["created"][:19].replace("T"," "),r["game_id"],Path(r["path"]).name,"Restored" if r.get("restored") else "Saved"))
-        details=readable(p,"Select an entry.")
+            tree.insert("","end",iid=str(i),values=(r["created"][:19].replace("T"," "),r["game_id"],Path(r["path"]).name,self.tr("Restored" if r.get("restored") else "Saved")))
+        details=readable(p,self.tr("Select an entry."))
         details.pack(anchor="w")
         def row():
             ids=tree.selection()
@@ -234,14 +235,14 @@ class WorkbenchPages:
         def view(e=None):
             d=row()
             if d:
-                details.configure(text=f"{d['path']}\nOriginal SHA-256: {d['before_sha256']}")
+                details.configure(text=str(d["path"])+"\n"+self.tr("Original SHA-256: {digest}",digest=d["before_sha256"]))
         tree.bind("<<TreeviewSelect>>",view)
         def rollback(mode):
             d=row()
             if mode!="all" and not d:
                 return self.notice("Select a backup.")
-            prompt=("Restore the original bytes of this file?" if mode=="one" else "Undo all outstanding file changes for this profile?" if mode=="game" else "Undo all outstanding file changes made by FramePreset?") + "\nClose the game first."
-            if not messagebox.askyesno("Confirm rollback",prompt,parent=self.root):
+            prompt=self.tr("Restore the original bytes of this file?" if mode=="one" else "Undo all outstanding file changes for this profile?" if mode=="game" else "Undo all outstanding file changes made by FramePreset?") + "\n" + self.tr("Close the game first.")
+            if not messagebox.askyesno(self.tr("Confirm rollback"),prompt,parent=self.root):
                 return
             try:
                 if mode=="one":
@@ -250,7 +251,7 @@ class WorkbenchPages:
                 else:
                     n=self.service.restore_all(d["game_id"] if mode=="game" else None)
                 self.page("backups")
-                self.notice(f"Restored: {n}.")
+                self.notice(Message("Entries restored: {count}.", count=n))
             except (OSError,ValueError) as e:
                 self.error(e)
         self.actions(p,[("Restore entry",lambda:rollback("one"),True),("Restore profile",lambda:rollback("game"),False),("Restore all",lambda:rollback("all"),False)])
@@ -271,7 +272,7 @@ class WorkbenchPages:
             cb.pack(anchor="w",pady=10)
             def switch():
                 after=names[value.get()]
-                if not messagebox.askyesno("Switch Windows power plan?",f"New plan: {value.get()}\nRestore the previous plan here or on normal exit.",parent=self.root):
+                if not messagebox.askyesno(self.tr("Switch Windows power plan?"),self.tr("New plan: {plan}\nRestore the previous plan here or on normal exit.",plan=value.get()),parent=self.root):
                     return
                 try:
                     self.power.change(after)
@@ -283,11 +284,11 @@ class WorkbenchPages:
             pending=self.power.pending()
         except (OSError,ValueError,RuntimeError) as e:
             pending=None
-            readable(p,str(e)).pack(anchor="w")
+            readable(p,self.tr(exception_text(e))).pack(anchor="w")
         if pending:
             p=self.section("RESTORE / JOURNAL","Power recovery journal","If another app changed the plan, FramePreset stops rather than overriding your choice.")
             def restore():
-                if not messagebox.askyesno("Restore previous power plan?","Switch Windows back to the saved plan?",parent=self.root):
+                if not messagebox.askyesno(self.tr("Restore previous power plan?"),self.tr("Switch Windows back to the saved plan?"),parent=self.root):
                     return
                 try:
                     self.power.restore()
@@ -296,7 +297,7 @@ class WorkbenchPages:
                 except (ValueError,OSError,RuntimeError) as e:
                     self.error(e)
             def forget():
-                if messagebox.askyesno("Discard recovery entry?","Keep the current Windows plan and discard only FramePreset's journal?",parent=self.root):
+                if messagebox.askyesno(self.tr("Discard recovery entry?"),self.tr("Keep the current Windows plan and discard only FramePreset's journal?"),parent=self.root):
                     self.power.forget()
                     self.page("power")
             self.actions(p,[("Restore plan",restore,True),("Discard entry",forget,False)])

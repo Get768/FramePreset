@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from .i18n import Message
 
 GIB = 1024 ** 3
 NA = "n/a"
@@ -171,23 +172,23 @@ def _inventory(data, adapters, ram_total):
             if _pos(c.get(k)): rows.append(("CPU",label,f"{c[k]} {unit}"))
     for v in records("gpu"):
         name = _clean(v.get("Name"))
-        rows.append(("GPU",name,"Driver: "+_clean(v.get("DriverVersion"))))
+        rows.append(("GPU",name,Message("Driver: {version}", version=_clean(v.get("DriverVersion")))))
         w,h,hz=(_pos(v.get(k)) for k in ("CurrentHorizontalResolution","CurrentVerticalResolution","CurrentRefreshRate"))
         if w and h:
-            rows.append(("Display","Adapter mode: "+name,f"{w:g} × {h:g}"+(f" · {hz:g} Hz" if hz and hz>1 else "")))
+            rows.append(("Display",Message("Adapter mode: {name}", name=name),f"{w:g} × {h:g}"+(f" · {hz:g} Hz" if hz and hz>1 else "")))
     for name,ded,shared in adapters:
-        rows.append(("GPU",name,f"Dedicated: {ded/GIB:.2f} GiB · shared: {shared/GIB:.2f} GiB"))
+        rows.append(("GPU",name,Message("Dedicated: {dedicated} GiB · Shared: {shared} GiB", dedicated=f"{ded/GIB:.2f}", shared=f"{shared/GIB:.2f}")))
     if ram_total: rows.append(("RAM","Total available to Windows",f"{ram_total:.2f} GiB"))
     for i, ram in enumerate(records("ram"),1):
         cap, speed = _pos(ram.get("Capacity")), _pos(ram.get("ConfiguredClockSpeed"))
-        if cap: rows.append(("RAM",f"Module {i}",f"{cap/GIB:.2f} GiB"+(f" · SMBIOS: {speed:g} MHz" if speed else "")))
+        if cap: rows.append(("RAM",Message("Module {number}", number=i),f"{cap/GIB:.2f} GiB"+(f" · SMBIOS: {speed:g} MHz" if speed else "")))
     bus={3:"ATA",7:"USB",8:"RAID",10:"SAS",11:"SATA",14:"Virtual",16:"Storage Spaces",17:"NVMe"}
     media={3:"HDD",4:"SSD",5:"SCM"}
     for disk in records("disk"):
         size=_pos(disk.get("Size"))
-        try: d=f"{media.get(int(disk.get('MediaType') or 0),'unknown media')} · {bus.get(int(disk.get('BusType') or 0),'unknown bus')}"
+        try: d=Message("{media} · {bus}",media=Message(media.get(int(disk.get("MediaType") or 0),"Unknown media")),bus=Message(bus.get(int(disk.get("BusType") or 0),"Unknown bus")))
         except (ValueError,TypeError): d=NA
-        rows.append(("Storage",_clean(disk.get("FriendlyName")),d+(f" · {size/GIB:.1f} GiB" if size else "")))
+        rows.append(("Storage",_clean(disk.get("FriendlyName")),Message("{kind} · {size} GiB",kind=d,size=f"{size/GIB:.1f}") if size else d))
     rows.append(("RAM","Timings and memory channels","Unavailable. Module count does not prove dual-channel operation."))
     return rows
 
@@ -288,5 +289,5 @@ def pressure_hints(samples) -> list[str]:
     notes={"RAM":"RAM usage reached at least 90%. Check paging before lowering graphics quality.",
            "CPU":"Overall CPU usage reached at least 90%. This does not identify a game-thread bottleneck.",
            "GPU":"The GPU sensor reported at least 95% load. Compare frame times at a lower render scale."}
-    return [notes[k]+f" {saturated[k]:.0f} of {totals[k]:.0f} seconds measured."
+    return [Message("{hint} {duration}",hint=Message(notes[k]),duration=Message("{measured} of {total} seconds measured.", measured=f"{saturated[k]:.0f}", total=f"{totals[k]:.0f}"))
             for k in ("RAM","GPU","CPU") if totals[k]>=10 and saturated[k]>=0.8*totals[k]]

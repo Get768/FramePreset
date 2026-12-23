@@ -4,10 +4,11 @@ from collections import deque
 import os, queue, threading, time
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, messagebox
 from . import __version__
 from .theme import *
-from .state import Preferences, COLORS
+from .state import Preferences
+from .i18n import AUTO, LANGUAGES, Translator, exception_text
 from .configs import ConfigService
 from .hardware import HardwareSampler, inspect_system, pressure_hints
 from .telemetry import PresentMonCapture, analyze_csv
@@ -34,6 +35,7 @@ class App(WorkbenchPages, CapturePages):
         self.qa=qa
         self.closing=False
         self.prefs=Preferences(base)
+        self.tr=Translator(self.prefs.values['language'])
         self.service=ConfigService(base)
         self.power=PowerSession(base)
         self.hw=HardwareSampler()
@@ -41,6 +43,7 @@ class App(WorkbenchPages, CapturePages):
         self.capture_stop_requested=threading.Event()
         self.capture=PresentMonCapture()
         self.overlay=Overlay(root,self.prefs.values,qa_preview=qa)
+        self.overlay.tr=self.tr
         self.hotkeys=None
         self.offline=None
         self.events=queue.Queue()
@@ -53,12 +56,12 @@ class App(WorkbenchPages, CapturePages):
         self.samples=deque(maxlen=65)
         self.target=None
         self.prepared=None
-        self.phase="Idle"
         self.scan_text="The library has not been scanned yet."
         self.active=""
         self.navs={}
         self.uptime=0
-        self.last_notice=""
+        self.last_notice="Ready"
+        self.shell_labels=[]
         self.trace_pid=tk.StringVar(root)
         self.trace_exe=tk.StringVar(root)
         self.side_tag=tk.StringVar(root)
@@ -77,12 +80,12 @@ class App(WorkbenchPages, CapturePages):
     def _shell(self):
         r=self.root
         init_styles(r)
-        r.title("FramePreset · graphics settings and FPS")
+        r.title(self.tr("FramePreset · graphics settings and FPS"))
         r.geometry("1180x800")
-        r.minsize(890,640)
+        r.minsize(960,640)
         r.columnconfigure(1,weight=1)
         r.rowconfigure(0,weight=1)
-        side=frame(r,PANEL,width=211)
+        side=frame(r,PANEL,width=226)
         side.grid(row=0,column=0,sticky="nsew")
         side.pack_propagate(False)
         brand=frame(side)
@@ -92,24 +95,24 @@ class App(WorkbenchPages, CapturePages):
         mark.create_polygon(2,31,9,10,30,4,36,9,16,15,12,30,fill=CYAN)
         mark.create_polygon(16,28,21,17,34,14,30,24,fill="#0C5961")
         label(brand,"FramePreset",size=17,bold=True).pack(side="left")
-        caption(side,"  GRAPHICS WORKBENCH").pack(anchor="w",padx=18,pady=(4,27))
+        self._shell_label(caption,side,"  GRAPHICS WORKBENCH").pack(anchor="w",padx=18,pady=(4,27))
         for key,num,name in NAV:
-            row=tk.Button(side,text=f"{num}    {name}",anchor="w",cursor="hand2",font=(FONT,10,"bold"),padx=15,pady=11,bd=0,relief="flat",fg=DIM,bg=PANEL,activebackground=RAISED,activeforeground=CYAN,
+            row=tk.Button(side,text=f"{num}    {self.tr(name)}",anchor="w",justify="left",wraplength=180,cursor="hand2",font=(FONT,10,"bold"),padx=12,pady=10,bd=0,relief="flat",fg=DIM,bg=PANEL,activebackground=RAISED,activeforeground=CYAN,
                 command=lambda k=key: self.page(k),highlightcolor=CYAN,highlightbackground=PANEL)
             row.pack(fill="x",padx=9,pady=1)
             self.navs[key]=row
         footer=frame(side)
         footer.pack(side="bottom",fill="x",padx=18,pady=20)
-        caption(footer,"●  LOCAL SESSION").pack(anchor="w")
-        label(footer,"v"+__version__+"   /   no account needed",size=9,fg=MUTED).pack(anchor="w",pady=3)
+        self._shell_label(caption,footer,"●  LOCAL SESSION").pack(anchor="w")
+        self._shell_label(label,footer,"Version {version} · No account needed",size=9,fg=MUTED,fields={"version":__version__}, wraplength=188).pack(anchor="w",pady=3)
         main=frame(r)
         main.grid(row=0,column=1,sticky="nsew")
         main.rowconfigure(1,weight=1)
         main.columnconfigure(0,weight=1)
         rail=frame(main)
         rail.grid(row=0,column=0,sticky="ew",padx=25,pady=(14,11))
-        label(rail,"FP  /  DESKTOP STUDIO",mono=True,bold=True,size=9,fg=DIM).pack(side="left")
-        label(rail,"●  OFFLINE FIRST",size=9,bold=True,fg=GREEN,mono=True).pack(side="right")
+        self._shell_label(label,rail,"FP  /  DESKTOP STUDIO",mono=True,bold=True,size=9,fg=DIM).pack(side="left")
+        self._shell_label(label,rail,"●  OFFLINE FIRST",size=9,bold=True,fg=GREEN,mono=True).pack(side="right")
         host=frame(main)
         host.grid(row=1,column=0,sticky="nsew")
         self.sc=tk.Canvas(host,bg=BASE,bd=0,highlightthickness=0)
@@ -125,20 +128,48 @@ class App(WorkbenchPages, CapturePages):
             r.bind_all(event,self._wheel,add="+")
         status=frame(main,RAISED)
         status.grid(row=2,column=0,sticky="ew")
-        self.status=label(status,"Ready",size=9,fg=DIM,padx=12,pady=6)
+        self.status=label(status,self.tr("Ready"),size=9,fg=DIM,padx=12,pady=6)
         self.status.pack(fill="x")
+    def _shell_label(self, factory, parent, source, fields=None, **layout):
+        fields=fields or {}
+        widget=factory(parent,self.tr(source,**fields),**layout)
+        self.shell_labels.append((widget,source,fields))
+        return widget
+
+    def change_language(self, tag):
+        if tag not in (AUTO,*LANGUAGES):
+            raise ValueError("Invalid locale ID")
+        old=self.prefs.values.copy()
+        self.prefs.values["language"]=tag
+        try:
+            self.prefs.save()
+        except OSError:
+            self.prefs.values=old
+            raise
+        self.tr=Translator(tag)
+        self.overlay.tr=self.tr
+        self.overlay.settings=self.prefs.values
+        self.root.title(self.tr("FramePreset · graphics settings and FPS"))
+        for key,num,name in NAV:
+            self.navs[key].configure(text=f"{num}    {self.tr(name)}")
+        for widget,source,fields in self.shell_labels:
+            widget.configure(text=self.tr(source,**fields))
+        self.page(self.active)
+        self.overlay.draw(self.capture.snapshot(), self.hw_values)
+
     def _wheel(self,e):
         if e.widget.winfo_class() in ("Text","Treeview","TCombobox","Listbox","Spinbox","Scale","TScale"):
             return
         n=(-1 if getattr(e,"num",0)==4 or getattr(e,"delta",0)>0 else 1)
         self.sc.yview_scroll(n*3,"units")
     def notice(self,s):
-        self.last_notice=str(s)
-        self.status.configure(text=self.last_notice[:160])
+        self.last_notice=s
+        self.status.configure(text=self.tr(s)[:160])
     def error(self,e):
-        self.notice(str(e))
+        message=exception_text(e)
+        self.notice(message)
         if not self.qa:
-            messagebox.showwarning("FramePreset",str(e),parent=self.root)
+            messagebox.showwarning("FramePreset",self.tr(message),parent=self.root)
     def job(self,key,fn,done):
         if key in self.jobs:
             return
@@ -181,7 +212,7 @@ class App(WorkbenchPages, CapturePages):
         self.uptime+=1
         if self.uptime==1 or self.uptime%max(2,round(self.prefs.values["refresh"]/125))==0:
             try:
-                self.hw_values=self.hw.sample()
+                self.hw_values={} if self.qa else self.hw.sample()
             except (OSError,ValueError,RuntimeError):
                 self.hw_values={}
             self.samples.append((time.monotonic(),self.hw_values))
@@ -204,45 +235,57 @@ class App(WorkbenchPages, CapturePages):
         self.content=frame(self.body,BASE)
         self.content.pack(fill="both",expand=True,padx=25,pady=(10,22))
         eye,head,sub=COPY[key]
-        caption(self.content,eye).pack(anchor="w")
-        label(self.content,head,size=27,bold=True).pack(anchor="w",pady=(4,0))
-        readable(self.content,sub).pack(anchor="w",pady=(3,17))
+        caption(self.content,self.tr(eye)).pack(anchor="w")
+        label(self.content,self.tr(head),size=27,bold=True).pack(anchor="w",pady=(4,0))
+        readable(self.content,self.tr(sub)).pack(anchor="w",pady=(3,17))
         getattr(self,"page_"+key)()
         self.sc.yview_moveto(0)
     def rerender(self,key):
         if self.active==key:
             self.page(key)
-    def section(self,eyebrow,heading=None,desc=None):
+    def section(self,eyebrow,heading=None,desc=None,*,translate_data=True):
         out,p=card(self.content)
         out.pack(fill="x",pady=(0,12))
-        caption(p,eyebrow).pack(anchor="w")
+        caption(p,self.tr(eyebrow)).pack(anchor="w")
         if heading:
-            title(p,heading).pack(anchor="w",pady=(4,2))
+            title(p,self.tr(heading) if translate_data else heading).pack(anchor="w",pady=(4,2))
         if desc:
-            readable(p,desc).pack(anchor="w",pady=3)
+            readable(p,self.tr(desc) if translate_data else desc).pack(anchor="w",pady=3)
         return p
     def actions(self,p,spec):
         row=frame(p)
         row.pack(fill="x",pady=(9,1))
-        for text,cmd,primary in spec:
-            button(row,text,cmd,primary).pack(side="left",padx=(0,7))
+        widgets=[button(row,self.tr(text),cmd,primary) for text,cmd,primary in spec]
+        def reflow(event):
+            column=used=line=0
+            for w in widgets:
+                width=w.winfo_reqwidth()+7
+                if used and used+width>event.width:
+                    line+=1
+                    column=used=0
+                w.grid(row=line,column=column,sticky="w",padx=(0,7),pady=(0,4))
+                used+=width
+                column+=1
+        row.bind("<Configure>",reflow)
+        for i,w in enumerate(widgets):
+            w.grid(row=0,column=i,sticky="w",padx=(0,7),pady=(0,4))
         return row
     def page_dashboard(self):
         tabs=frame(self.content)
         tabs.pack(fill="x",pady=(0,12))
         for k,name in [("summary","Live metrics"),("detail","Hardware inventory")]:
-            button(tabs,name,lambda choice=k:self._overview_tab(choice),self.dash_pane==k).pack(side="left",padx=(0,7))
+            button(tabs,self.tr(name),lambda choice=k:self._overview_tab(choice),self.dash_pane==k).pack(side="left",padx=(0,7))
         if self.dash_pane=="detail":
             p=self.section("HARDWARE INVENTORY","System inventory","Readings come from Windows and available sensors. Unknown values stay blank.")
             self.actions(p,[("Refresh inventory",self.refresh_hardware,True)])
             current=""
             for group,key,value in self.inventory:
                 if group!=current:
-                    caption(p,str(group)).pack(anchor="w",pady=(10,3))
+                    caption(p,self.tr(group)).pack(anchor="w",pady=(10,3))
                     current=group
-                readable(p,f"{key}:  {value}",685).pack(anchor="w",pady=2)
+                readable(p,f"{self.tr(key)}:  {self.tr(value)}",620).pack(anchor="w",pady=2)
             if not self.inventory:
-                readable(p,"No inventory data yet.").pack(anchor="w",pady=9)
+                readable(p,self.tr("No inventory data yet.")).pack(anchor="w",pady=9)
             return
         row=frame(self.content)
         row.pack(fill="x",pady=(0,12))
@@ -250,7 +293,7 @@ class App(WorkbenchPages, CapturePages):
         for idx,(key,cap) in enumerate([("cpu","CPU  /  LOAD"),("ram","RAM  /  IN USE"),("fps","GAME  /  FPS")]):
             outer,p=card(row,pad=14)
             outer.grid(row=0,column=idx,sticky="nsew",padx=(0,8 if idx<2 else 0))
-            caption(p,cap).pack(anchor="w")
+            caption(p,self.tr(cap)).pack(anchor="w")
             w=label(p,"—",size=23,bold=True)
             w.pack(anchor="w",pady=(6,0))
             self.page_widgets[key]=w
@@ -290,9 +333,9 @@ class App(WorkbenchPages, CapturePages):
                 pts.extend((30+i*max(1,w-34)/max(1,len(self.hist)-1),80-max(0,min(100,v))*.72))
             c.create_line(*pts,fill=CYAN,width=2)
         else:
-            c.create_text(w/2,hgt/2,text="Waiting for Windows counters",fill=DIM,font=(FONT,10))
+            c.create_text(w/2,hgt/2,text=self.tr("Waiting for Windows counters"),fill=DIM,font=(FONT,10))
         notes=pressure_hints(self.samples)
-        msg="  ".join(notes) if notes else "Compare frame times on the same in-game route to investigate dips."
+        msg="  ".join(map(self.tr,notes)) if notes else self.tr("Compare frame times on the same in-game route to investigate dips.")
         pw["pressure"].configure(text=msg)
     def refresh_hardware(self):
         self.notice("Reading system information…")
@@ -304,21 +347,33 @@ class App(WorkbenchPages, CapturePages):
         self.job("hardware",inspect_system,done)
     def page_settings(self):
         p=self.section("APP / PREFERENCES","Local preferences","Refresh interval for system readings. PresentMon capture is independent.")
+        choices=(AUTO,*LANGUAGES)
+        names=[self.tr("System default"),*LANGUAGES.values()]
+        readable(p,self.tr("Use the system language or choose one below. Your selection is saved on this computer.")).pack(anchor="w",pady=(7,5))
+        label(p,self.tr("Interface language"),fg=DIM).pack(anchor="w")
+        picker=select(p,tk.StringVar(value=""),names,26)
+        picker.current(choices.index(self.prefs.values["language"]))
+        picker.pack(anchor="w",pady=(2,10))
+        self.page_widgets["language_picker"]=picker
+        label(p,self.tr("Refresh interval, ms"),fg=DIM).pack(anchor="w")
         var=tk.IntVar(value=self.prefs.values["refresh"])
         tk.Scale(p,from_=500,to=5000,resolution=100,variable=var,orient="horizontal",length=360,bg=PANEL,fg=CYAN,troughcolor=LINE,highlightthickness=0).pack(anchor="w")
         def save():
+            previous=self.prefs.values["refresh"]
             self.prefs.values["refresh"]=var.get()
             try:
-                self.prefs.save()
-                self.overlay.settings=self.prefs.values
+                index=picker.current()
+                self.change_language(choices[index] if index>=0 else self.prefs.values["language"])
                 self.notice("Preferences saved.")
-            except OSError as e:
-                self.error(e)
-        self.actions(p,[("Save",save,True)])
+            except OSError:
+                self.prefs.values["refresh"]=previous
+                self.error("Could not save your preferences. Check access to the local data folder.")
+        row=self.actions(p,[("Save",save,True)])
+        self.page_widgets["save_preferences"]=row.winfo_children()[0]
         p=self.section("PRIVACY / LOCAL ONLY","Your data stays here","No account, cloud sync, background downloads or advertising.")
-        label(p,"Local data folder",fg=DIM).pack(anchor="w",pady=(8,0))
+        label(p,self.tr("Local data folder"),fg=DIM).pack(anchor="w",pady=(8,0))
         readable(p,str(self.base)).pack(anchor="w")
-        p=self.section("ABOUT / "+__version__,"FramePreset","Game graphics presets and an FPS overlay for Windows. Not affiliated with game publishers or hardware vendors.")
+        p=self.section(self.tr("About · {version}",version=__version__),"FramePreset","Game graphics presets and an FPS overlay for Windows. Not affiliated with game publishers or hardware vendors.")
     def close(self):
         if self.closing:
             return
@@ -328,10 +383,10 @@ class App(WorkbenchPages, CapturePages):
                     self.power.restore(only_owned=True)
                 except Exception as e:
                     if not self.qa:
-                        messagebox.showwarning("Power recovery journal retained",str(e)+"\nYou can review the journal the next time FramePreset opens.",parent=self.root)
+                        messagebox.showwarning(self.tr("Power recovery journal retained"),self.tr(exception_text(e))+"\n"+self.tr("You can review the journal the next time FramePreset opens."),parent=self.root)
         except Exception as e:
             if not self.qa:
-                messagebox.showwarning("Power plans",str(e),parent=self.root)
+                messagebox.showwarning(self.tr("Power plans"),self.tr(exception_text(e)),parent=self.root)
         self.closing=True
         if self.tim:
             self.root.after_cancel(self.tim)

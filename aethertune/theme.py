@@ -53,7 +53,13 @@ def caption(p,text):
 def title(p,text):
     return label(p,text,size=16,bold=True)
 def readable(p,text,wrap=720):
-    return label(p,text,size=10,fg=DIM,wraplength=wrap)
+    widget=label(p,text,size=10,fg=DIM,wraplength=wrap)
+    def reflow(event):
+        available=max(120,min(wrap,event.width-12))
+        if int(widget.cget("wraplength"))!=available:
+            widget.configure(wraplength=available)
+    p.bind("<Configure>",reflow,add="+")
+    return widget
 def textview(p,text,height=8):
     t=tk.Text(p,height=height,bg=RAISED,fg=TEXT,insertbackground=CYAN,relief="flat",bd=0,padx=12,pady=10,wrap="word",font=(MONO,10),selectbackground="#135157")
     t.insert("1.0",text)

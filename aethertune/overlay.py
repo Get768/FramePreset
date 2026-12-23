@@ -3,6 +3,7 @@ from __future__ import annotations
 import os, queue, threading, time
 import tkinter as tk
 from ctypes import wintypes
+from .i18n import Message, Translator
 import ctypes
 
 def _clickthrough(widget):
@@ -59,7 +60,7 @@ class Hotkeys:
                     if reg(None,ident,m|0x4000,k):
                         registered.append(ident)
                     else:
-                        self.events.put(("warning","Shortcut unavailable: "+name))
+                        self.events.put(("warning",Message("Shortcut unavailable: {shortcut}", shortcut=name)))
                 msg=wintypes.MSG()
                 while not self.done.wait(.055):
                     while peek(ctypes.byref(msg),None,0x0312,0x0312,1):
@@ -68,7 +69,7 @@ class Hotkeys:
                 for ident in registered:
                     unreg(None,ident)
         except (OSError,ValueError) as e:
-            self.events.put(("warning",f"Global shortcuts disabled: {e}"))
+            self.events.put(("warning",Message("Global shortcuts disabled: {detail}", detail=str(e))))
     def close(self):
         self.done.set()
         if hasattr(self,"thread"):
@@ -78,6 +79,7 @@ class Overlay:
     def __init__(self,root,settings,*,qa_preview=False):
         self.root=root
         self.settings=settings
+        self.tr=Translator("en-US")
         self.qa_preview=qa_preview
         self.window=None
         self.canvas=None
@@ -145,7 +147,7 @@ class Overlay:
         label(12,5,f"{fps} FPS",n+3,a,True)
         if s["mode"]=="fps":
             return
-        label(13,10+2*n, f"AVG {val(snap.avg_fps) if fresh else '—'}    1% {val(snap.low_1) if fresh else '—'}    0.1% {val(snap.low_01) if fresh else '—'}",max(9,n-3))
+        label(13,10+2*n, self.tr("Avg {average}   1% {low}   0.1% {very_low}", average=val(snap.avg_fps) if fresh else "—", low=val(snap.low_1) if fresh else "—", very_low=val(snap.low_01) if fresh else "—"),max(9,n-3))
         ram=hardware.get("ram_used_gib")
         label(13,12+3.4*n, f"CPU {val(hardware.get('cpu_percent'))}%  GPU {val(hardware.get('gpu_percent'))}%  RAM "+(f"{ram:.1f} GiB" if ram is not None else "—"),max(8,n-4),"#A9B2BD")
         if s["mode"]!="graph":
@@ -161,4 +163,4 @@ class Overlay:
             for i,v in enumerate(vals):
                 pts.extend((14+i*(w-28)/(len(vals)-1),h-18-v/upper*max(8,h-graph_y-22)))
             c.create_line(*pts,fill=a,width=2)
-        label(13,h-17,("FRAME TIME    "+time.strftime("%H:%M:%S") if fresh else "WAITING FOR FRAMES  •  "+time.strftime("%H:%M:%S")),8,"#9B9BA3")
+        label(13,h-17,self.tr("Frame time   {time}" if fresh else "Waiting for frames   {time}", time=time.strftime("%H:%M:%S")),8,"#9B9BA3")
