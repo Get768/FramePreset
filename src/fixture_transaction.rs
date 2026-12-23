@@ -817,3 +817,8 @@ mod tests {
         assert_eq!(target(&b), FIXTURE);
     }
 }
+
+// This read-only measurement is part of the private synthetic test harness.
+#[cfg(test)]
+#[path = "fixture_metadata.rs"]
+mod fixture_metadata;

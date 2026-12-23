@@ -12,11 +12,15 @@ $receiptPath=Join-Path $env:RUNNER_TEMP 'framepreset-transaction-receipt.json'
 if (Test-Path -LiteralPath $receiptPath) { throw 'Refusing to overwrite an existing fixture receipt.' }
 $target='x86_64-pc-windows-msvc'; $pin='1.85.1-'+$target
 $named='preset_planner::fixture_transaction::tests::actual_windows_locked_node_refuses_apply_and_undo_without_unlock_retry'
+$metadataCase='preset_planner::fixture_transaction::fixture_metadata::native::plain_ntfs_stream_and_full_file_id_follow_owned_fixture_replacement'
+$metadataEvidence='fixture evidence: NTFS, one unnamed nonempty stream, unchanged plain attribute word, staged full ID and exact bytes verified for apply/undo'
+$metadataLimits='not verified: owner/DACL/label, timestamps, complete metadata, handle-relative production publication, crash durability'
 $utf8=[Text.UTF8Encoding]::new($false,$true)
 $sourcePins=[ordered]@{
     'LICENSE'='6a00aaa3d4cc8fb7b87f259a896c62182ff061d7e7747ca6d7c81558f518a0a6'
     'fixtures/python-093.txt'='326eeaf76e5cbd7832479517815e39cfee18f7ef1fe4b777b5b0bc64d1a5bfe0'
-    'src/fixture_transaction.rs'='14fc0fd9acbbcdd6a29da96a646655d472d15a1cf41ac7c595987136e2293aaa'
+    'src/fixture_metadata.rs'='236e6a0c78d424d83736e0cd73ba11da79fedd89862cb6fc3966fb88e4f81f3d'
+    'src/fixture_transaction.rs'='1461c8429193b4520290dcb2064cd4a285e0e5d36f3a8bac27a74ca0af800f5a'
     'src/lib.rs'='fcb086a0ba8a84642f1c562cfd3de60bef9459672ebae8986d613a486c6e7eb8'
     'src/preset_planner.rs'='fa92591488eea6f41ea5ae71f4f7fe4bf2821db995028b388e58bc5cc756da9e'
     'src/preset_planner_tests.rs'='90734d7f2bc926824c0b6a52df6f9ecc18c6cec302f6373ad59d5bc449d3bfd4'
@@ -25,7 +29,8 @@ $sourcePins=[ordered]@{
 $allowed=@($sourcePins.Keys)+@('.gitattributes','.github/workflows/test-rust-transaction-fixture.yml','tools/windows/test-rust-transaction-fixture.ps1')
 $receipt=[ordered]@{
     status='failed'; diagnosticCode='STARTING'; test=$named; executedNamedTest=$false; sourceAudited=$false
-    sourceCommit=[string]$env:GITHUB_SHA; reviewedSourceArchiveSha256='53dfc021660b2e6db11a73c6efa36fdc9a5f401b81bface1c918fce1a688eb61'
+    sourceCommit=[string]$env:GITHUB_SHA; reviewedSourceArchiveSha256='e5e9196380f96704de8731b96b0196d773e01ebf8b1092337c578e777c661cb5'
+    runnerImage=[string]$env:ImageVersion; metadataProbe=[ordered]@{test=$metadataCase; status='not-run'; executedNamedTest=$false}
     target=$target; rustToolchain=$pin; nativeDefaultTemp='not-checked'; syntheticOnly=$true
     noElevationRequested=$true; standardUserTokenClaimed=$false; realGameFilesTested=$false; productWritePathTested=$false
 }
@@ -45,8 +50,7 @@ function Invoke-Bounded([string]$Program,[string[]]$Arguments,[string]$Directory
             try { $process.Kill($true); [void]$process.WaitForExit(3000) } catch { }
             throw 'The owned fixture tool exceeded its timeout.'
         }
-        [void]$err.GetAwaiter().GetResult()
-        return @{code=$process.ExitCode; stdout=$out.GetAwaiter().GetResult()}
+        return @{code=$process.ExitCode; stdout=$out.GetAwaiter().GetResult(); stderr=$err.GetAwaiter().GetResult()}
     } finally { $process.Dispose() }
 }
 function Get-FirstApplicationPath([string]$Name) {
@@ -91,6 +95,33 @@ function Assert-ExactRustTestResult([string]$Stdout,[string]$TestName) {
         [regex]::Matches($text,'(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(\.[0-9]+)?s[ \t]*$').Count -ne 1) {
         throw 'Missing the native one-test PASS proof.'
     }
+}
+function Assert-NtfsMetadataTestResult([string]$Stdout,[string]$TestName,[string]$Evidence,[string]$Limits) {
+    $text=$Stdout.Replace("`r`n","`n")
+    $prefix='(?:test '+[regex]::Escape($TestName)+' \.\.\. )?'
+    $evidenceRow=[regex]::Matches($text,('(?m)^'+$prefix+[regex]::Escape($Evidence)+'$'))
+    $limitsRow=[regex]::Matches($text,('(?m)^'+[regex]::Escape($Limits)+'$'))
+    if ($evidenceRow.Count -ne 1 -or $limitsRow.Count -ne 1 -or $limitsRow[0].Index -lt $evidenceRow[0].Index) {
+        throw 'Missing the native metadata evidence and its limits.'
+    }
+    # With one test thread, libtest may print its case prefix before the first println.
+    $withoutEvidence=$text.Replace($Evidence+"`n",'').Replace($Limits+"`n",'')
+    Assert-ExactRustTestResult $withoutEvidence $TestName
+}
+function Get-RunnerAdministratorRole {
+    $identity=$null
+    try {
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal=[Security.Principal.WindowsPrincipal]::new($identity)
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return 'enabled' }
+        return 'not-enabled'
+    } catch { return 'unavailable' }
+    finally { if ($identity) { $identity.Dispose() } }
+}
+function Get-SafeMetadataStage([string]$Stderr) {
+    $match=[regex]::Match($Stderr,'(?m)^(before|apply stage|after apply|undo stage|after undo): (?:Synthetic fixture scope or regular-file check failed|(?:GetVolumeInformationByHandleW|FileIdInfo|FileAttributeTagInfo|FileStreamInfo|open owned synthetic leaf|read fixture length|recheck fixture length) failed|Fixed local NTFS with stream enumeration was not established|Unexpected file attribute word or reparse tag|A stable nonzero handle identifier was not established|Exactly one unnamed data stream was not proven)')
+    if ($match.Success) { return $match.Groups[1].Value.Replace(' ','-') }
+    return 'native-assertion'
 }
 function Get-RustNativeTemp {
     # Rust 1.85.1 uses this same Win32 call; no TEMP/TMP override and no alternate volume.
@@ -143,6 +174,7 @@ try {
         }
     }
     $receipt.sourceAudited=$true
+    $receipt.administratorRoleInRunnerToken=Get-RunnerAdministratorRole
     $receipt.diagnosticCode='NATIVE_TEMP_PREREQUISITE'
     try {
         # Read the existing temporary location. Do not set TEMP/TMP or redirect the fixture.
@@ -175,8 +207,23 @@ try {
     if ($test.code -ne 0) { $receipt.nativeTestExitCode=$test.code; throw 'Named fixture did not exit successfully.' }
     $receipt.diagnosticCode='NATIVE_NAMED_PASS'
     Assert-ExactRustTestResult $test.stdout $named
-    $receipt.status='passed'; $receipt.executedNamedTest=$true; $receipt.testsPassed=1; $receipt.diagnosticCode='PASS'; $exit=0
+    $receipt.executedNamedTest=$true; $receipt.testsPassed=1
     Write-Output "PASS: $named"
+    $receipt.diagnosticCode='NTFS_METADATA_TEST_EXIT'; $receipt.metadataProbe.status='started'
+    $metadata=Invoke-Bounded $exe @('--exact',$metadataCase,'--nocapture','--test-threads=1') $work 30
+    if ($metadata.code -ne 0) {
+        $receipt.metadataProbe.status='failed'; $receipt.metadataProbe.nativeTestExitCode=$metadata.code
+        $receipt.metadataProbe.failurePoint=Get-SafeMetadataStage $metadata.stderr
+        throw 'The named synthetic NTFS metadata fixture did not exit successfully.'
+    }
+    $receipt.diagnosticCode='NTFS_METADATA_NAMED_PASS'; $receipt.metadataProbe.status='unqualified'
+    Assert-NtfsMetadataTestResult $metadata.stdout $metadataCase $metadataEvidence $metadataLimits
+    $receipt.metadataProbe.status='passed'; $receipt.metadataProbe.executedNamedTest=$true
+    $receipt.metadataProbe.evidence=$metadataEvidence; $receipt.metadataProbe.limits=$metadataLimits
+    $receipt.status='passed'; $receipt.testsPassed=2; $receipt.diagnosticCode='PASS'; $exit=0
+    Write-Output "PASS: $metadataCase"
+    Write-Output $metadataEvidence
+    Write-Output $metadataLimits
 } catch {
     Write-Warning "Fixture result: $($receipt.status), stage $($receipt.diagnosticCode)."
 } finally {
