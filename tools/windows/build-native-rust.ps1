@@ -140,6 +140,82 @@ function Invoke-OfflineCsvSmoke([string]$App, $Proof, $Fixture, [string]$Directo
     return [ordered]@{status='passed'; nativeRecordedDataRoute=$true; missingFileCheck=$(if ($CheckMissing) {'passed'} else {'not-run'})}
 }
 
+function New-ReviewedSteamSmokeFixture([string]$Source, [string]$Directory) {
+    $graph=[ordered]@{
+        '.'=@('steamapps')
+        'steamapps'=@('appmanifest_989898901.acf','common')
+        'steamapps\common'=@('Synthetic Inventory Fixture')
+        'steamapps\common\Synthetic Inventory Fixture'=@('README.txt')
+    }
+    $manifest=[ordered]@{
+        'steamapps\appmanifest_989898901.acf'=@{bytes=160; sha256='3c16a1780986d8c5b668ff3b03510c84d91d11ae056fbe23fbe30e7a9e5fd716'}
+        'steamapps\common\Synthetic Inventory Fixture\README.txt'=@{bytes=67; sha256='285d84e1cd53e84883653a32ca0382459b6ff7ad48b218ac6aad895fabefa1a0'}
+    }
+    Assert-SteamSmokeTree $Source $graph $manifest -Checkout
+    $root=Join-Path $Directory 'Synthetic Steam acceptance library'
+    $empty=Join-Path $Directory 'Empty Steam negative library'
+    if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $empty)) { throw 'Refusing to overwrite an existing Steam smoke fixture.' }
+    [void][IO.Directory]::CreateDirectory((Join-Path $empty 'steamapps\common'))
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    foreach ($name in $manifest.Keys) {
+        $path=Join-Path $root $name
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+        $data=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes((Join-Path $Source $name))).Replace("`r`n","`n"))
+        [IO.File]::WriteAllBytes($path,$data)
+        $flags=[IO.File]::GetAttributes($path)
+        [IO.File]::SetAttributes($path,($flags -bor [IO.FileAttributes]::ReadOnly))
+    }
+    Assert-SteamSmokeTree $root $graph $manifest
+    return [ordered]@{root=$root; empty=$empty; graph=$graph; manifest=$manifest}
+}
+function Assert-SteamSmokeTree([string]$Root, $Graph, $Manifest, [switch]$Checkout) {
+    # Inspect only the exact expected directory graph. Do not follow links or read any unexpected file.
+    foreach ($relative in $Graph.Keys) {
+        $path=if ($relative -eq '.') { $Root } else { Join-Path $Root $relative }
+        $item=Get-Item -LiteralPath $path -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected directory type in the Steam smoke fixture.'
+        }
+        $names=@(Get-ChildItem -LiteralPath $path -Force | ForEach-Object Name)
+        if ($names.Count -ne $Graph[$relative].Count -or @($names | Where-Object { $_ -cnotin $Graph[$relative] }).Count -ne 0) {
+            throw 'The Steam smoke fixture directory inventory did not match.'
+        }
+    }
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    foreach ($relative in $Manifest.Keys) {
+        $path=Join-Path $Root $relative
+        $item=Get-Item -LiteralPath $path -Force
+        $pin=$Manifest[$relative]
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $item.Length -lt $pin.bytes -or $item.Length -gt ($pin.bytes+16)) { throw 'Unexpected file type or size in the Steam smoke fixture.' }
+        if ($Checkout) {
+            # Git may expand LF to CRLF on Windows. The staged resource is always hashed as the exact reviewed LF bytes.
+            $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($path)).Replace("`r`n","`n"))
+            $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+            $length=$bytes.Length
+        } else {
+            if (-not ($item.Attributes -band [IO.FileAttributes]::ReadOnly)) { throw 'The staged Steam smoke fixture is no longer read-only.' }
+            $sha=Read-Sha $path; $length=$item.Length
+        }
+        if ($length -ne $pin.bytes -or $sha -ne $pin.sha256) { throw 'Steam smoke fixture SHA-256 did not match the reviewed manifest.' }
+    }
+}
+function Invoke-SteamInventorySmoke([string]$App, $Proof, $Fixture, [string]$Directory, [switch]$CheckEmpty) {
+    foreach ($name in @('shell32.dll','advapi32.dll','ole32.dll')) {
+        if ($Proof.dllImports -notcontains $name) { throw "Expected Windows import missing for Steam inventory: $name" }
+    }
+    Assert-SteamSmokeTree $Fixture.root $Fixture.graph $Fixture.manifest
+    [void](Start-Bounded $App @('--steam-gui-smoke',$Fixture.root) $Directory 25)
+    Assert-SteamSmokeTree $Fixture.root $Fixture.graph $Fixture.manifest
+    if ($CheckEmpty) {
+        $emptyGraph=[ordered]@{'.'=@('steamapps'); steamapps=@('common'); 'steamapps\common'=@()}
+        Assert-SteamSmokeTree $Fixture.empty $emptyGraph @{}
+        [void](Start-Bounded $App @('--steam-gui-smoke',$Fixture.empty) $Directory 25 @(3))
+        Assert-SteamSmokeTree $Fixture.empty $emptyGraph @{}
+    }
+    return [ordered]@{status='passed'; nativeInventoryRoute=$true; emptyLibraryCheck=$(if ($CheckEmpty) {'passed'} else {'not-run'})}
+}
+
 $target = 'x86_64-pc-windows-msvc'; $pin = '1.85.1-' + $target
 $rustup = (Get-Command rustup.exe -CommandType Application).Source
 $pwsh = (Get-Process -Id $PID).Path
@@ -180,6 +256,11 @@ try {
     $csvProof=[ordered]@{status='not-applicable'; liveCaptureTested=$false; modalPickerTested=$false}
     if ([version]$version -ge [version]'0.1.2') {
         $csvFixture=New-ReviewedCsvSmokeFixture (Join-Path $repo 'examples\synthetic-frames.csv') $work
+    }
+    $steamFixture=$null
+    $steamProof=[ordered]@{status='not-applicable'; registryDiscoveryTested=$false; realSteamFilesTested=$false; pickerModalTested=$false}
+    if ([version]$version -ge [version]'0.1.4') {
+        $steamFixture=New-ReviewedSteamSmokeFixture (Join-Path $repo 'examples\steam-fixture') $work
     }
     Invoke-Checked $rustup @('run',$pin,'cargo','fetch','--locked','--target',$target)
     $env:CARGO_NET_OFFLINE = 'true'
@@ -262,6 +343,14 @@ try {
             liveCaptureTested=$false; modalPickerTested=$false
         }
     }
+    if ($null -ne $steamFixture) {
+        $steamProof=[ordered]@{
+            status='passed'; fixture='examples/steam-fixture'; fixtureManifest=$steamFixture.manifest; syntheticAppId=989898901
+            portable=Invoke-SteamInventorySmoke $portableApp $portableProof $steamFixture $work -CheckEmpty
+            installed=Invoke-SteamInventorySmoke $installedApp $installedProof $steamFixture $work
+            registryDiscoveryTested=$false; realSteamFilesTested=$false; pickerModalTested=$false; gameLaunchTested=$false
+        }
+    }
     if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf) -or -not (Test-Registered)) { throw 'Missing current-user shortcut or uninstall registration.' }
     $shell = New-Object -ComObject WScript.Shell
     if ($shell.CreateShortcut($shortcut).TargetPath -ne $installedApp) { throw 'The installed shortcut has an unexpected target.' }
@@ -281,6 +370,7 @@ try {
         uninstallRemovedApplication=$true; baselineAndPreviewAppDataCanariesPreserved=$true
         nativeForegroundTargetSwitching=$focus; liveCaptureTested=$false; realGameFilesTested=$false
         offlineCsvAcceptance=$csvProof
+        syntheticSteamInventoryAcceptance=$steamProof
         baselinePerformanceComparison='not-run-by-this-build'; noClaimOfFeatureParity=$true
     }
     $receiptPath = Join-Path $deliverables 'build-receipt.json'; $sums = Join-Path $deliverables 'SHA256SUMS.txt'

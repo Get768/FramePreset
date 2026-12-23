@@ -56,6 +56,7 @@ pub unsafe fn relabel(){
 }
 
 pub unsafe fn layout(w:HWND){
+    let steam=super::steam_ui::visible();
     let Some((c,show,b,retry))=with(|s|s.csv.controls.map(|c|(c,s.csv.visible,s.button,s.csv.file.is_some()))).flatten() else{return;};
     let l=logical(w);
     let r=l.hero;
@@ -69,11 +70,12 @@ pub unsafe fn layout(w:HWND){
     } else {
         mv(c.open,r.x+222,r.y+112,145,40);
     }
-    for (h,show) in [(b,!show),(c.open,true),(c.back,show),(c.pid,show),(c.retry,show&&retry)] {
+    for (h,show) in [(b,!show&&!steam),(c.open,!steam),(c.back,show&&!steam),(c.pid,show&&!steam),(c.retry,show&&retry&&!steam)] {
         if !h.is_null() {ShowWindow(h,if show{5}else{0});}
     }
 }
-pub fn visible()->bool {with(|s|s.csv.visible).unwrap_or(false)}
+pub fn visible()->bool {with(visible_with_state).unwrap_or(false)}
+pub(super) fn visible_with_state(s:&mut super::State)->bool{s.csv.visible}
 
 fn error_text(kind:&LoadError)->&'static str {
     match kind {

@@ -16,7 +16,7 @@ $work=Join-Path $env:RUNNER_TEMP ('FramePreset dashboard benchmark '+[Guid]::New
 $baselineUrl='https://github.com/Get768/FramePreset/releases/download/v0.9.3/FramePreset-0.9.3-Windows-x64-Portable.zip'
 $baselineZipSha='82de04b94a5041ffa21b349eaeddfd5ee3b1b596d7a3f4216d293088a72720b0'
 $baselineExeSha='3ea8f33193574bab14b8b9f0d995cf495de9e1382ffb19745fbf7060290bab2e'
-$compareSha='ed7788baaf3c5567122fbe88f7e91c4970be439a9609aeaefac26b286d2ac68c'
+$compareSha='8a0415e6440a0af871a0439a8c8e9b82c0edef3d875287e293fefd9fbff20a0c'
 $diagnostic='BUILD_INPUT'; $receipt=[ordered]@{
     status='unavailable'; phase='verify-build'; mode='Dashboard'; testedHud=$false; testedLiveGamePerformance=$false
     runnerImage=[string]$env:ImageVersion; sourceCommit=[string]$env:GITHUB_SHA
@@ -37,11 +37,18 @@ function Get-RawMetric($Value) {
     throw 'Unsafe raw metric field.'
 }
 function Get-SafeDashboardRaw($Raw,[string]$BaselineSha,[string]$PreviewSha) {
-    if ($Raw.mode -cne 'Dashboard' -or $Raw.repeats -ne 3 -or @($Raw.runs).Count -ne 6 -or
+    $allowedCodes=@('STARTING','OK','JOURNAL_INITIAL','PROFILE_CREATE','PROCESS_START','DASHBOARD_READY','CPU_START',
+        'PROCESS_DURING_MEASURE','PRIVATE_COMMIT','CPU_END','CLEAN_CLOSE','PROCESS_CLEANUP','JOURNAL_REPETITION','JOURNAL_COMPLETE')
+    if ($Raw.mode -cne 'Dashboard' -or $Raw.repeats -ne 3 -or @($Raw.runs).Count -gt 6 -or
+        $Raw.status -cnotin @('collecting','complete','failed') -or $Raw.diagnosticCode -cnotin $allowedCodes -or
+        $Raw.failureAt -cnotmatch '^(none|python-[123]|rust-[123])$' -or
+        $Raw.profileCleanupWarnings -isnot [long] -or $Raw.profileCleanupWarnings -lt 0 -or $Raw.profileCleanupWarnings -gt 6 -or
+        ($Raw.status -eq 'complete' -and (@($Raw.runs).Count -ne 6 -or $Raw.diagnosticCode -cne 'OK' -or $Raw.failureAt -cne 'none')) -or
         $Raw.baseline_sha256 -ne $BaselineSha -or $Raw.rust_sha256 -ne $PreviewSha) { throw 'Unexpected dashboard identity.' }
     $seen=@{}; $runs=@(foreach ($run in $Raw.runs) {
         if ($run.app -cnotin @('python','rust') -or $run.mode -cne 'Dashboard' -or
-            (Get-RawMetric $run.repetition) -notin @(1,2,3) -or @($run.samples).Count -gt 6) { throw 'Unexpected dashboard repetition identity.' }
+            (Get-RawMetric $run.repetition) -notin @(1,2,3) -or @($run.samples).Count -gt 6 -or
+            $run.exitedCleanly -isnot [bool] -or -not $run.exitedCleanly) { throw 'Unexpected dashboard repetition identity.' }
         $id="$($run.app)-$($run.repetition)"
         if ($seen.ContainsKey($id)) { throw 'Duplicate dashboard repetition.' }; $seen[$id]=$true
         $samples=@(foreach ($sample in $run.samples) {
@@ -56,27 +63,28 @@ function Get-SafeDashboardRaw($Raw,[string]$BaselineSha,[string]$PreviewSha) {
             launch_to_visible_idle_ms=Get-RawMetric $run.launch_to_visible_idle_ms
             steady_wall_ms=Get-RawMetric $run.steady_wall_ms
             steady_process_cpu_ms=Get-RawMetric $run.steady_process_cpu_ms
-            samples=$samples
+            samples=$samples; exitedCleanly=$true
         }
     })
-    return [ordered]@{mode='Dashboard'; repeats=3; baseline_sha256=$BaselineSha; rust_sha256=$PreviewSha; runs=$runs}
+    return [ordered]@{
+        mode='Dashboard'; repeats=3; baseline_sha256=$BaselineSha; rust_sha256=$PreviewSha; runs=$runs
+        status=$Raw.status; diagnosticCode=$Raw.diagnosticCode; failureAt=$Raw.failureAt; profileCleanupWarnings=$Raw.profileCleanupWarnings
+    }
 }
 function Invoke-Compare([string]$Baseline,[string]$Preview,[string]$Output) {
-    # Windows PowerShell provides the lead script's stock Windows UI Automation assemblies.
-    $shell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $source=Join-Path $repo 'tools\compare-windows.ps1'
+    $shell=(Get-Process -Id $PID).Path
+    $source=Join-Path $repo 'tools\windows\collect-dashboard.ps1'
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $text=$utf8.GetString([IO.File]::ReadAllBytes($source)).Replace("`r`n","`n")
     $protocolHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($text))).ToLowerInvariant()
-    if ($protocolHash -ne $compareSha) { throw 'The benchmark protocol differs from the reviewed script.' }
-    # Windows PowerShell 5 reads UTF-8 reliably with a BOM. The canonical source hash above uses UTF-8/LF without a BOM.
-    $script=Join-Path $work 'compare-windows-reviewed.ps1'
-    [IO.File]::WriteAllText($script,$text,[Text.UTF8Encoding]::new($true,$true))
+    if ($protocolHash -ne $compareSha) { throw 'The dashboard collector differs from the reviewed script.' }
+    $script=Join-Path $work 'reviewed-dashboard-collector.ps1'
+    [IO.File]::WriteAllText($script,$text,$utf8)
     $start=[Diagnostics.ProcessStartInfo]::new()
     $start.FileName=$shell; $start.WorkingDirectory=$work; $start.UseShellExecute=$false; $start.CreateNoWindow=$true
     $start.Environment['TEMP']=$work; $start.Environment['TMP']=$work
     foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$script,'-BaselineExe',$Baseline,
-        '-RustExe',$Preview,'-Mode','Dashboard','-Repeats','3','-Report',$Output)) { [void]$start.ArgumentList.Add($arg) }
+        '-RustExe',$Preview,'-Report',$Output)) { [void]$start.ArgumentList.Add($arg) }
     $process=[Diagnostics.Process]::Start($start)
     try {
         if (-not $process.WaitForExit(360000)) {
@@ -131,20 +139,27 @@ try {
     $diagnostic='RAW_SAVE'; $rawOut=Join-Path $out 'raw-dashboard.json'
     $safeRaw | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $rawOut -Encoding utf8
     $receipt.rawRetained=$true; $receipt.rawReceiptSha256=Read-Sha $rawOut; $receipt.protocolSha256=$compareSha
-    if ($collectorCode -ne 'COLLECTOR_OK') { $diagnostic=$collectorCode; throw 'Collector did not complete successfully.' }
+    $receipt.recordedCleanRepetitions=@($safeRaw.runs).Count
+    $receipt.collectorDiagnosticCode=$safeRaw.diagnosticCode; $receipt.collectorFailureAt=$safeRaw.failureAt
+    $receipt.profileCleanupWarnings=$safeRaw.profileCleanupWarnings
+    if ($collectorCode -ne 'COLLECTOR_OK' -or $safeRaw.status -ne 'complete') {
+        $diagnostic=if ($collectorCode -ne 'COLLECTOR_OK') { $collectorCode } else { 'COLLECTOR_INCOMPLETE' }
+        throw 'Collector did not complete successfully.'
+    }
+    $workingSetSamples=@($safeRaw.runs | ForEach-Object { $_.samples } | Where-Object { $null -ne $_.private_working_set_bytes -and $_.private_working_set_bytes -gt 0 }).Count
+    $workingSetComplete=$workingSetSamples -eq 36
+    $receipt.privateWorkingSetSampleCount=$workingSetSamples
+    $receipt.privateWorkingSetStatus=if ($workingSetComplete) {'measured'} else {'unavailable'}
     $receipt.metrics=[ordered]@{}
     foreach ($series in @('python','rust')) {
         $runs=@($safeRaw.runs | Where-Object { $_.app -ceq $series })
-        if (($runs.repetition | Sort-Object) -join ',' -ne '1,2,3') { $diagnostic='SUMMARY_REPETITIONS'; throw 'Incomplete matched samples.' }
+        if ((($runs.repetition | Sort-Object) -join ',') -ne '1,2,3') { $diagnostic='SUMMARY_REPETITIONS'; throw 'Incomplete matched samples.' }
         foreach ($run in $runs) {
             $receipt.runCheck="$series-$($run.repetition)"
             if (@($run.samples).Count -ne 6) { $diagnostic='SUMMARY_SAMPLE_COUNT'; throw 'Incomplete memory samples.' }
             if ($null -eq $run.steady_wall_ms -or $run.steady_wall_ms -lt 28000 -or $null -eq $run.steady_process_cpu_ms -or
                 $run.steady_process_cpu_ms -lt 0 -or $null -eq $run.launch_to_visible_idle_ms -or $run.launch_to_visible_idle_ms -le 0) {
                 $diagnostic='SUMMARY_TIME'; throw 'Invalid measurement duration.'
-            }
-            if (@($run.samples | Where-Object { $null -eq $_.private_working_set_bytes -or $_.private_working_set_bytes -le 0 }).Count -gt 0) {
-                $diagnostic='SUMMARY_WORKING_SET'; throw 'Unavailable private working-set sample.'
             }
             if (@($run.samples | Where-Object { $null -eq $_.private_bytes -or $_.private_bytes -le 0 }).Count -gt 0) {
                 $diagnostic='SUMMARY_PRIVATE_COMMIT'; throw 'Unavailable private-commit sample.'
@@ -153,9 +168,11 @@ try {
         $diagnostic='SUMMARY_AGGREGATION'
         $receipt.metrics[$series]=[ordered]@{
             launchToVisibleMessageIdleMedianMs=Get-Median @($runs | ForEach-Object { $_.launch_to_visible_idle_ms })
-            privateWorkingSetMedianBytes=Get-Median @($runs | ForEach-Object { Get-Median @($_.samples | ForEach-Object { $_.private_working_set_bytes }) })
             privateCommitMedianBytes=Get-Median @($runs | ForEach-Object { Get-Median @($_.samples | ForEach-Object { $_.private_bytes }) })
             oneLogicalCoreMedianPercent=Get-Median @($runs | ForEach-Object { [Math]::Round(100*$_.steady_process_cpu_ms/$_.steady_wall_ms,4) })
+        }
+        if ($workingSetComplete) {
+            $receipt.metrics[$series].privateWorkingSetMedianBytes=Get-Median @($runs | ForEach-Object { Get-Median @($_.samples | ForEach-Object { $_.private_working_set_bytes }) })
         }
     }
     $receipt.Remove('runCheck')
@@ -171,5 +188,5 @@ try {
     Write-Warning ($receipt.diagnosticCode + ': ' + $receipt.reason)
 } finally {
     $receipt | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $out 'dashboard-benchmark-receipt.json') -Encoding utf8
-    Remove-Item -LiteralPath $work -Recurse -Force
+    try { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop } catch { Write-Warning 'Disposable benchmark scratch cleanup did not complete.' }
 }

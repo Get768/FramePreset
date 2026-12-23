@@ -1,0 +1,224 @@
+//! User-invoked read-only Steam inventory. Never starts Steam or modifies an install.
+use super::{ffi::*,card,client,dpi,dp,logical,text,utf16,with};
+use crate::{design::{palette as p,Rect},steam_discovery::{
+    discover_steam,windows_steam_client_hints,DiscoveryReport,LauncherPath,ProfileStatus,
+}};
+use std::{path::PathBuf,ptr::{null,null_mut},sync::mpsc::{self,Receiver,TryRecvError},thread};
+
+pub const NAV:u16=107;
+pub const SCAN:u16=108;
+pub const PICK:u16=109;
+pub const BACK:u16=110;
+pub const LIST:u16=111;
+pub const TIMER:usize=7;
+pub const DEADLINE:usize=8;
+const EXPECTED_FIXTURE:u32=989_898_901;
+
+#[derive(Default)]
+pub struct Pane {
+    controls: Option<Controls>,
+    visible:bool,
+    pending:Option<Receiver<DiscoveryReport>>,
+    rows:Option<DiscoveryReport>,
+    smoke:bool,
+}
+
+#[derive(Clone,Copy)]
+struct Controls {nav:HWND, scan:HWND, pick:HWND, back:HWND, list:HWND}
+
+#[repr(C)]
+struct Browse {
+    owner:HWND, root:Handle, display:*mut u16, label:*const u16, flags:u32,
+    callback:Handle, data:isize, image:i32,
+}
+const _:[();64]=[();std::mem::size_of::<Browse>()];
+
+#[link(name="shell32")]
+extern "system" {
+    fn SHBrowseForFolderW(info:*mut Browse)->Handle;
+    fn SHGetPathFromIDListW(pidl:Handle,path:*mut u16)->i32;
+}
+#[link(name="ole32")]
+extern "system" {
+    fn OleInitialize(reserved:Handle)->i32;
+    fn OleUninitialize();
+    fn CoTaskMemFree(block:Handle);
+}
+
+fn tr(row:[&'static str;10])->&'static str {
+    let n=with(|s|s.language).unwrap_or_default();
+    row.get(n).copied().unwrap_or(row[0])
+}
+
+pub fn label(id:u16)->&'static str{
+    match id {
+        NAV=>"Steam",
+        SCAN=>tr(["Scan Steam","Проверить Steam","Buscar en Steam","Buscar no Steam","Steam prüfen","Analyser Steam","扫描 Steam","Steam を調べる","Steam’i tara","Skanuj Steam"]),
+        PICK=>tr(["Choose library…","Выбрать папку…","Elegir biblioteca…","Escolher biblioteca…","Bibliothek wählen…","Choisir une bibliothèque…","选择游戏库…","ライブラリを選択…","Kitaplık seç…","Wybierz bibliotekę…"]),
+        BACK=>tr(["Back to overview","Назад к обзору","Volver al resumen","Voltar à visão geral","Zur Übersicht","Retour à l’aperçu","返回概览","概要に戻る","Genel bakışa dön","Wróć do przeglądu"]),
+        _=>"",
+    }
+}
+pub fn visible()->bool {with(|s|s.steam.visible).unwrap_or(false)}
+
+pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
+    let button=|id:u16,style:u32|CreateWindowExW(0,utf16("BUTTON").as_ptr(),utf16(label(id)).as_ptr(),
+        style,0,0,10,10,w,id as usize as Handle,instance,null_mut());
+    let c=Controls {
+        nav:button(NAV,0x5001_000B),scan:button(SCAN,0x4001_000B),pick:button(PICK,0x4001_000B),
+        back:button(BACK,0x4001_000B),
+        list:CreateWindowExW(0x0200,utf16("LISTBOX").as_ptr(),utf16("").as_ptr(),0x4021_0101,
+            0,0,10,10,w,LIST as usize as Handle,instance,null_mut()),
+    };
+    if [c.nav,c.scan,c.pick,c.back,c.list].iter().any(|h|h.is_null()){
+        return Err("Could not create the Steam inventory controls.".into());
+    }
+    SendMessageW(c.list,0x0030,GetStockObject(17) as usize,1);
+    with(|s|s.steam.controls=Some(c));
+    Ok(())
+}
+pub unsafe fn relabel(){
+    if let Some(c)=with(|s|s.steam.controls).flatten() {
+        for (h,id) in [(c.nav,NAV),(c.scan,SCAN),(c.pick,PICK),(c.back,BACK)]{
+            SetWindowTextW(h,utf16(label(id)).as_ptr());InvalidateRect(h,null(),0);
+        }
+        populate(c.list);
+    }
+}
+pub unsafe fn layout(w:HWND){
+    let Some((c,show,b,csv))=with(|s|s.steam.controls.map(|c|(c,s.steam.visible,s.button,super::csv_ui::visible_with_state(s)))).flatten() else{return;};
+    let l=logical(w);let x=l.main.x+14;let y=l.main.y+82;
+    let mv=|hwnd:HWND,x:i32,y:i32,width:i32,height:i32|SetWindowPos(hwnd,null_mut(),dp(w,x),dp(w,y),dp(w,width),dp(w,height),0x14);
+    mv(c.nav,12,132,(l.sidebar.w-24).max(28),38);
+    if show {
+        mv(c.scan,x,y,120,36);mv(c.pick,x+131,y,170,36);mv(c.back,x+312,y,169,36);
+        let room=(client(w).bottom*96/dpi(w) as i32-y-158).max(80);
+        mv(c.list,x,y+72,(l.main.w-28).max(12),room);
+        if !b.is_null(){ShowWindow(b,0);}
+    }
+    for (h,show) in [(c.nav,!csv&&!show),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show)] {
+        ShowWindow(h,if show{5}else{0});
+    }
+}
+unsafe fn choose(w:HWND)->Option<PathBuf> {
+    let initialized=OleInitialize(null_mut());
+    if initialized<0 {return None;}
+    let mut name=[0u16;260];
+    let mut path=[0u16;260];
+    let title=utf16(tr(["Choose one Steam library folder","Выберите одну папку библиотеки Steam","Elige una biblioteca de Steam","Escolha uma pasta da biblioteca Steam","Einen Steam-Bibliotheksordner wählen","Choisir un dossier de bibliothèque Steam","选择一个 Steam 库文件夹","Steam ライブラリのフォルダーを選択","Bir Steam kitaplığı klasörü seçin","Wybierz jeden folder biblioteki Steam"]));
+    let mut info=Browse{owner:w,root:null_mut(),display:name.as_mut_ptr(),label:title.as_ptr(),flags:0x241,
+        callback:null_mut(),data:0,image:0}; // folders, new dialog, no New Folder button.
+    let item=SHBrowseForFolderW(&mut info);
+    let data=if item.is_null(){None}else{
+        let ok=SHGetPathFromIDListW(item,path.as_mut_ptr())!=0;
+        CoTaskMemFree(item);
+        if ok {path.iter().position(|v|*v==0).and_then(|end|String::from_utf16(&path[..end]).ok()).map(PathBuf::from)}
+        else{None}
+    };
+    OleUninitialize();
+    data
+}
+pub unsafe fn command(w:HWND,id:u16){
+    match id {
+        NAV|BACK=>{
+            with(|s|s.steam.visible=id==NAV);
+            super::layout_control(w);InvalidateRect(w,null(),0);
+        }
+        SCAN=>start(w,None,false),
+        PICK=>{ if let Some(path)=choose(w){start(w,Some(path),false);} }
+        LIST=>{InvalidateRect(w,null(),0);}
+        _=>{}
+    }
+}
+pub unsafe fn start(w:HWND,root:Option<PathBuf>,smoke:bool){
+    if with(|s|s.steam.pending.is_some()).unwrap_or_default(){return;}
+    let (tx,rx)=mpsc::channel();
+    if thread::Builder::new().name("framepreset-steam-inventory".into()).spawn(move||{
+        let inputs=match root {Some(p)=>vec![LauncherPath::SteamLibrary(p)],None=>windows_steam_client_hints()};
+        let result=discover_steam(&inputs);
+        let _=tx.send(result);
+    }).is_err() || SetTimer(w,TIMER,80,null_mut())==0 {
+        if smoke {fail(w);}else{with(|s|s.steam.rows=Some(DiscoveryReport::default()));InvalidateRect(w,null(),0);}
+        return;
+    }
+    with(|s|{s.steam.pending=Some(rx);s.steam.visible=true;s.steam.rows=None;s.steam.smoke=smoke;});
+    if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){populate(list);}
+    if smoke && SetTimer(w,DEADLINE,15000,null_mut())==0 {fail(w);return;}
+    super::layout_control(w);InvalidateRect(w,null(),0);
+}
+pub unsafe fn poll(w:HWND){
+    let result=with(|s|{
+        let report=match s.steam.pending.as_ref()?.try_recv(){
+            Ok(r)=>r,Err(TryRecvError::Empty)=>return None,Err(TryRecvError::Disconnected)=>DiscoveryReport::default(),
+        };
+        s.steam.pending=None;
+        let passed=report.games.iter().any(|g|g.app_id==EXPECTED_FIXTURE);
+        s.steam.rows=Some(report);
+        Some((s.steam.smoke,passed,s.steam.controls.map(|c|c.list)))
+    }).flatten();
+    if let Some((smoke,passed,list))=result{
+        KillTimer(w,TIMER);
+        if let Some(h)=list{populate(h);}
+        super::layout_control(w);InvalidateRect(w,null(),0);
+        if smoke{
+            KillTimer(w,DEADLINE);UpdateWindow(w);
+            if passed && list.is_some_and(|h|SendMessageW(h,0x018B,0,0)>0) {DestroyWindow(w);}else{fail(w);}
+        }
+    }
+}
+pub unsafe fn fail(w:HWND){
+    with(|s|s.error=Some("Local Steam inventory fixture smoke failed.".into()));
+    KillTimer(w,TIMER);KillTimer(w,DEADLINE);DestroyWindow(w);
+}
+fn profile(verified:bool)->&'static str{
+    if verified {
+        tr(["Install signature matched","Признаки установки совпали","Instalación identificada","Instalação reconhecida","Installation erkannt","Installation identifiée","安装特征匹配","インストール形態が一致","Kurulum doğrulandı","Rozpoznano instalację"])
+    } else {
+        tr(["Read-only listing","Только просмотр","Solo lectura","Somente leitura","Nur zur Ansicht","Lecture seule","仅供查看","読み取り専用","Salt okunur","Tylko do odczytu"])
+    }
+}
+unsafe fn populate(h:HWND){
+    let rows=with(|s|s.steam.rows.as_ref().map(|report|report.games.iter()
+        .map(|g|(g.title.clone(),g.app_id,matches!(g.profile,ProfileStatus::Verified{..}))).collect::<Vec<_>>())).flatten().unwrap_or_default();
+    SendMessageW(h,0x000B,0,0); // WM_SETREDRAW
+    SendMessageW(h,0x0184,0,0); // LB_RESETCONTENT
+    for (title,pid,verified) in rows{
+        let item=utf16(&format!("{title}   ·   {pid}   ·   {}",profile(verified)));
+        SendMessageW(h,0x0180,0,item.as_ptr() as isize);
+    }
+    SendMessageW(h,0x000B,1,0);InvalidateRect(h,null(),1);
+}
+pub unsafe fn paint(w:HWND,dc:HDC){
+    let l=logical(w);let d=dpi(w);let x=l.main.x+14;let y=l.main.y;let width=(l.main.w-28).max(10);
+    text(dc,Rect::new(x,y+3,width,34),d,tr(["Steam library","Библиотека Steam","Biblioteca de Steam","Biblioteca Steam","Steam-Bibliothek","Bibliothèque Steam","Steam 游戏库","Steam ライブラリ","Steam kitaplığı","Biblioteka Steam"]),26,true,p::TEXT,false);
+    text(dc,Rect::new(x,y+44,width,24),d,tr(["Read-only inventory. No games or settings are changed.","Только просмотр. Игры и настройки не меняются.","Inventario de solo lectura. No se modifican juegos ni ajustes.","Inventário somente leitura. Jogos e configurações não mudam.","Nur zur Ansicht. Spiele und Einstellungen bleiben unverändert.","Inventaire en lecture seule. Aucun jeu ni réglage modifié.","只读清单，不修改游戏或设置。","読み取り専用です。ゲームや設定は変更しません。","Salt okunur liste. Oyunlar ve ayarlar değiştirilmez.","Tylko do odczytu. Gry ani ustawienia nie są zmieniane."]),12,false,p::MUTED,false);
+    let (pending,data,list)=with(|s|(
+        s.steam.pending.is_some(),
+        s.steam.rows.as_ref().map(|r|(r.games.len(),r.issues.len(),r.truncated)),
+        s.steam.controls.map(|c|c.list)
+    )).unwrap_or((false,None,None));
+    let status=if pending{
+        tr(["Reading Steam metadata…","Чтение данных Steam…","Leyendo datos de Steam…","Lendo dados do Steam…","Steam-Daten werden gelesen…","Lecture des données Steam…","正在读取 Steam 数据…","Steam データを確認中…","Steam verileri okunuyor…","Odczytywanie danych Steam…"]).to_owned()
+    }else if let Some((count,issues,truncated))=data{
+        format!("{}: {count}  ·  {}: {issues}{}",
+            tr(["Games","Игры","Juegos","Jogos","Spiele","Jeux","游戏","ゲーム","Oyunlar","Gry"]),
+            tr(["Issues","Проблемы","Incidencias","Problemas","Probleme","Problèmes","问题","問題","Sorunlar","Problemy"]),
+            if truncated{"  ·  …"}else{""})
+    }else{
+        tr(["Scan detected Steam or choose one library folder.","Найдите Steam или выберите папку библиотеки.","Busca Steam o elige una carpeta de biblioteca.","Busque Steam ou escolha uma pasta da biblioteca.","Erkanntes Steam prüfen oder Bibliothek wählen.","Analysez Steam ou choisissez une bibliothèque.","扫描 Steam，或选择一个库文件夹。","Steam を調べるか、ライブラリフォルダーを選択してください。","Steam’i tarayın veya bir kitaplık klasörü seçin.","Skanuj Steam albo wybierz folder biblioteki."]).to_owned()
+    };
+    text(dc,Rect::new(x,y+119,width,27),d,&status,12,true,p::SUBTLE,false);
+    if let Some(list)=list {
+        let i=SendMessageW(list,0x0188,0,0);
+        if i>=0 {
+            let item=with(|s|s.steam.rows.as_ref().and_then(|r|r.games.get(i as usize))
+                .map(|g|g.local_path.to_string_lossy().into_owned())).flatten();
+            if let Some(path)=item {
+                let bottom=client(w).bottom*96/d as i32;
+                let details=Rect::new(x,bottom-61,width,39);
+                card(dc,details,d,p::PANEL,8);
+                text(dc,Rect::new(x+10,bottom-59,width-20,32),d,&path,12,false,p::MUTED,false);
+            }
+        }
+    }
+}

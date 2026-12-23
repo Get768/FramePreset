@@ -5,6 +5,7 @@ mod design;
 mod frame_analysis;
 mod i18n;
 mod model;
+mod steam_discovery;
 #[cfg(windows)]
 mod native;
 
@@ -37,6 +38,17 @@ fn main() -> ExitCode {
             _=>return ExitCode::from(3),
         }
     }
+    if args.len()==1 && args[0]=="--steam-self-test" {
+        use steam_discovery::{discover_steam,LauncherPath,ProfileStatus};
+        let Ok(current)=std::env::current_dir() else{return ExitCode::from(3);};
+        let report=discover_steam(&[LauncherPath::SteamLibrary(current.join("examples/steam-fixture"))]);
+        if report.games.len()==1 && report.games[0].app_id==989_898_901
+            && matches!(report.games[0].profile,ProfileStatus::Unsupported) && report.issues.is_empty() {
+            println!("FramePreset Rust: read-only Steam fixture OK");
+            return ExitCode::SUCCESS;
+        }
+        return ExitCode::from(3);
+    }
     if args.len() == 1 && args[0] == "--version" {
         println!("FramePreset Rust {} (preview)", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
@@ -48,14 +60,15 @@ fn main() -> ExitCode {
             .filter(|&(a,b)|a>4 && b>4 && a!=b && a!=std::process::id() && b!=std::process::id())
     } else {None};
     let csv_smoke=if args.len()==2 && args[0]=="--csv-gui-smoke" {args[1].to_str().map(str::to_owned)}else{None};
-    if !args.is_empty() && !smoke && fixtures.is_none() && csv_smoke.is_none() {
-        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE] [--language LOCALE]");
+    let steam_smoke=if args.len()==2 && args[0]=="--steam-gui-smoke" {Some(std::path::PathBuf::from(&args[1]))}else{None};
+    if !args.is_empty() && !smoke && fixtures.is_none() && csv_smoke.is_none() && steam_smoke.is_none() {
+        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE | --steam-self-test | --steam-gui-smoke LIBRARY] [--language LOCALE]");
         return ExitCode::from(2);
     }
     #[cfg(windows)]
     {
-        let test=smoke || fixtures.is_some() || csv_smoke.is_some();
-        match native::open(test,language,fixtures,csv_smoke) {
+        let test=smoke || fixtures.is_some() || csv_smoke.is_some() || steam_smoke.is_some();
+        match native::open(test,language,fixtures,csv_smoke,steam_smoke) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 if !test {
@@ -68,7 +81,7 @@ fn main() -> ExitCode {
     }
     #[cfg(not(windows))]
     {
-        let _ = (smoke,language,fixtures,csv_smoke);
+        let _ = (smoke,language,fixtures,csv_smoke,steam_smoke);
         eprintln!("The native desktop preview requires Windows x64.");
         ExitCode::from(2)
     }
