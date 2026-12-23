@@ -1,0 +1,175 @@
+"""Telemetry, recorded trace analysis and adjustable external OSD."""
+from __future__ import annotations
+import tkinter as tk
+from tkinter import filedialog, messagebox
+from pathlib import Path
+from .theme import *
+from .overlay import Hotkeys
+from .telemetry import analyze_csv
+
+CORNERS={"Top left":"top-left","Top right":"top-right","Bottom left":"bottom-left","Bottom right":"bottom-right"}
+MODES={"FPS only":"fps","Compact":"line","Full HUD":"graph"}
+ACCENTS={"Cyan":"#00F0FF","Emerald":"#00E676","Amber":"#FFB300","White":"#F4F4F6"}
+def _inverse(m,val):
+    return next((k for k,v in m.items() if v==val),next(iter(m)))
+
+class CapturePages:
+    def page_osd(self):
+        p=self.section("FRAME / SIGNAL","Frame time","For live data, choose an official PresentMon Console x64 executable and enter the game's PID. Dashes mean no readings, not desktop FPS.")
+        self.page_widgets["capture_status"]=readable(p,"")
+        self.page_widgets["capture_status"].pack(anchor="w",pady=(5,2))
+        self.page_widgets["capture_metrics"]=label(p,"",size=13,bold=True,mono=True)
+        self.page_widgets["capture_metrics"].pack(anchor="w",pady=(3,2))
+        self.page_widgets["capture_sub"]=readable(p,"")
+        self.page_widgets["capture_sub"].pack(anchor="w",pady=(2,6))
+        graph=tk.Canvas(p,height=60,bg=RAISED,highlightthickness=0,bd=0)
+        graph.pack(fill="x")
+        self.page_widgets["capture_graph"]=graph
+        r=frame(p)
+        r.pack(fill="x",pady=(9,1))
+        label(r,"Game PID",fg=DIM).pack(side="left",padx=(0,7))
+        tk.Entry(r,textvariable=self.trace_pid,width=10,bg=RAISED,fg=TEXT,insertbackground=TEXT,relief="flat",font=(MONO,11)).pack(side="left",ipady=6,padx=(0,8))
+        button(r,"Choose PresentMon…",self.choose_pm).pack(side="left")
+        if self.trace_exe.get():
+            readable(p,Path(self.trace_exe.get()).name).pack(anchor="w")
+        self.actions(p,[("Start capture",self.start_capture,True),("Stop",self.stop_capture,False),("Reset stats",self.reset_capture,False)])
+        self.actions(p,[("Import CSV",self.read_trace,False),("Back to live",self.return_to_live,False)])
+        readable(p,"Find the PID under Task Manager → Details. Importing a CSV starts no process. Render latency is not total system latency.").pack(anchor="w",pady=6)
+        p=self.section("HUD / APPEARANCE","Overlay appearance","For windowed and borderless games on the primary display. Exclusive fullscreen and game restrictions may hide an external overlay.")
+        cur=self.prefs.values
+        variables={}
+        row=frame(p)
+        row.pack(fill="x",pady=5)
+        for k,title_,mp,size in [("corner","Corner",CORNERS,18),("mode","Layout",MODES,14),("accent","Accent",ACCENTS,11),("hotkey","Shortcut",{"Alt+R":"Alt+R","F10":"F10"},9)]:
+            col=frame(row)
+            col.pack(side="left",padx=(0,10))
+            label(col,title_,size=9,fg=DIM).pack(anchor="w")
+            v=tk.StringVar(value=_inverse(mp,cur[k]))
+            variables[k]=(v,mp)
+            select(col,v,tuple(mp),size).pack(anchor="w",pady=3)
+        sliders={}
+        row=frame(p)
+        row.pack(fill="x")
+        for k,ttl,lo,hi in [("size","Font size",10,28),("opacity","Opacity, %",25,100),("margin","Margin, px",0,160)]:
+            col=frame(row)
+            col.pack(side="left",padx=(0,18))
+            label(col,ttl,size=9,fg=DIM).pack(anchor="w")
+            v=tk.IntVar(value=cur[k])
+            sliders[k]=v
+            tk.Scale(col,variable=v,from_=lo,to=hi,resolution=1,length=132,orient="horizontal",bg=PANEL,fg=CYAN,troughcolor=LINE,highlightthickness=0).pack()
+        def apply():
+            current=self.hotkeys is not None
+            try:
+                for k,(v,mapping) in variables.items():
+                    self.prefs.values[k]=mapping[v.get()]
+                for k,v in sliders.items():
+                    self.prefs.values[k]=v.get()
+                self.prefs.save()
+                self.overlay.settings=self.prefs.values
+                self.overlay.reposition()
+                if current:
+                    self.set_hotkeys(True)
+                self.notice("Overlay preferences saved.")
+            except (OSError,ValueError) as e:
+                self.error(e)
+        self.actions(p,[("Save preferences",apply,False),("Show / hide overlay",self.toggle_overlay,True)])
+        self.actions(p,[("Disable global shortcuts" if self.hotkeys else "Enable global shortcuts",lambda:self.set_hotkeys(not bool(self.hotkeys)),False)])
+        readable(p,"Toggle the overlay with the selected shortcut. Alt+Shift+R resets statistics. Other keystrokes are not monitored.").pack(anchor="w",pady=4)
+        self.update_capture()
+    def choose_pm(self):
+        path=filedialog.askopenfilename(parent=self.root,title="Official PresentMon Console x64 2.3.1 or 2.6.1",filetypes=[("Windows EXE","*.exe")])
+        if path:
+            self.trace_exe.set(path)
+            self.rerender("osd")
+    def start_capture(self):
+        if "capture" in self.jobs or "capture-stop" in self.jobs:
+            return self.notice("A capture operation is already in progress.")
+        exe=self.trace_exe.get().strip()
+        if not exe:
+            return self.error("Choose official PresentMon Console x64 2.3.1 or 2.6.1. FramePreset does not launch arbitrary executables.")
+        try:
+            pid=int(self.trace_pid.get())
+            assert 0<pid<=0xffffffff
+        except (ValueError,AssertionError):
+            return self.error("Enter the running game's PID from Task Manager.")
+        if not messagebox.askyesno("Run PresentMon?",f"Start a local capture for PID {pid}? The executable digest is checked first. FramePreset will not request elevation.",parent=self.root):
+            return
+        self.offline=None
+        self.capture_stop_requested.clear()
+        def start_if_open():
+            with self.capture_gate:
+                if not self.closing and not self.capture_stop_requested.is_set():
+                    self.capture.start(exe,pid,confirmed=True)
+        self.job("capture",start_if_open,lambda _:self.notice("Frame capture requested."))
+    def stop_capture(self):
+        self.capture_stop_requested.set()
+        def stop():
+            with self.capture_gate:
+                self.capture.stop()
+        self.job("capture-stop",stop,lambda _:self.notice("Capture stopped."))
+    def reset_capture(self):
+        self.capture.reset()
+        self.notice("Live statistics reset. The original CSV was not changed.")
+    def return_to_live(self):
+        self.offline=None
+        self.rerender("osd")
+    def read_trace(self):
+        p=filedialog.askopenfilename(parent=self.root,title="Choose a PresentMon CSV (v1 metrics)",filetypes=[("CSV","*.csv"),("All files","*")])
+        if not p:
+            return
+        try:
+            pid=int(self.trace_pid.get()) if self.trace_pid.get().strip() else None
+        except ValueError:
+            return self.error("Use a whole-number PID or leave it blank.")
+        self.notice("Reading local CSV…")
+        def done(s):
+            self.offline=s
+            self.update_capture()
+            self.notice("Recording loaded. The chart shows saved data, not a live capture.")
+        self.job("csv",lambda:analyze_csv(Path(p),pid),done)
+    def toggle_overlay(self):
+        try:
+            if self.overlay.window:
+                self.overlay.close()
+                self.notice("Overlay hidden.")
+            else:
+                self.overlay.open()
+                self.overlay.draw(self.capture.snapshot(),self.hw_values)
+                self.notice("Overlay enabled. Start a capture for FPS readings.")
+        except (RuntimeError,OSError,tk.TclError) as e:
+            self.error(e)
+    def set_hotkeys(self,on):
+        if self.hotkeys:
+            self.hotkeys.close()
+            self.hotkeys=None
+        if on:
+            import os
+            if os.name!="nt":
+                return self.error("Global shortcuts are available on Windows only.")
+            self.hotkeys=Hotkeys(self.prefs.values["hotkey"])
+        self.rerender("osd")
+    def update_capture(self):
+        pw=self.page_widgets
+        if not pw.get("capture_status"):
+            return
+        s=self.offline or self.capture.snapshot()
+        src="CSV RECORDING" if self.offline is not None else "LIVE ETW"
+        pw["capture_status"].configure(text=f"{src}  ·  {s.detail}")
+        fmt=lambda v,d=1: "—" if v is None else f"{v:.{d}f}"
+        pw["capture_metrics"].configure(text=f"FPS {fmt(s.fps,0)}    AVG {fmt(s.avg_fps,0)}    1% LOW {fmt(s.low_1,0)}    0.1% LOW {fmt(s.low_01,0)}")
+        pw["capture_sub"].configure(text=f"Frame: {fmt(s.frame_ms)} ms     Present-to-render complete: {fmt(s.render_latency_ms)} ms     Samples: {s.samples}     PID: {s.pid or '—'}")
+        c=pw["capture_graph"]
+        c.delete("all")
+        w=max(20,c.winfo_width())
+        h=58
+        for y in (10,30,50):
+            c.create_line(0,y,w,y,fill=LINE)
+        arr=s.history_ms[-100:]
+        if len(arr)>1:
+            upper=max(1,max(arr))
+            pts=[]
+            for i,v in enumerate(arr):
+                pts.extend((i*(w-1)/(len(arr)-1),h-4-v/upper*(h-9)))
+            c.create_line(*pts,fill=CYAN,width=2)
+        else:
+            c.create_text(w/2,h/2,text="No frame samples",fill=MUTED,font=(FONT,9))

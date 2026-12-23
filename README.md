@@ -1,9 +1,59 @@
 # FramePreset
-Game graphics presets, reversible config edits, and an FPS overlay for Windows.
+
+Game graphics presets and an FPS overlay for Windows. Pick a game, compare the proposed config edits, and decide whether to apply them. FramePreset keeps the original file so you can put it back.
+
+## Quick start
+
+Extract the entire ZIP and run **FramePreset.cmd**. The source distribution requires an installed **64-bit CPython 3.11 or later with Tcl/Tk**. It has no pip dependencies. If the Windows `py` launcher is not registered, open PowerShell in the extracted folder and use the path to your Python installation:
+
+```powershell
+& "C:\Path\To\Python\python.exe" -E -s -B -m aethertune
+```
+
+Choose **Try a sample** on the dashboard. Select **Balanced** or **Competitive**, inspect the diff, and choose **Back up and apply**. Restore the file from **Backup history**. This exercise runs entirely on a sample file; it does not touch any installed game.
+
+## What you can do
+
+- **Check the PC.** Inspect the CPU, GPU, memory, disks and display. Watch live CPU/RAM readings and available sensors. A dash means no reading. [Hardware and game discovery](docs/inventory-and-discovery.md).
+- **Tune a supported game.** Four graphics presets adjust settings already recorded by **Frostpunk 2 (Steam)**. **Hollow Knight (Steam)** exposes a manual Unity job-worker limit. Other titles are monitor-only; matching an engine name does not authorize edits. The read-only inspector also handles JSON, XML, INI/CFG and simple YAML. [Profiles, file formats and rollback](docs/CONFIGS.md).
+- **Measure frame pacing.** The external overlay shows FPS, rolling average, 1% and 0.1% lows, and a frame-time graph for a selected PID. Live capture needs official **PresentMon Console x64 2.3.1 or 2.6.1**; CSV analysis does not. Use a windowed or borderless game on the primary display. [Capture and metric definitions](docs/TELEMETRY.md).
+- **Use a temporary power plan.** Select an existing Windows plan. FramePreset records the previous one before switching. If another program later changes the plan, automatic rollback stops instead of overwriting that choice.
+
+FramePreset does not inject code into games, change drivers or registry keys, stop services, or purge shader caches. It cannot guarantee that a publisher allows overlays. It does not force upscalers or frame generation into games that do not support them. Local preferences and backups live under `%LOCALAPPDATA%\FramePreset`.
+
+## Architecture
+
+```
+FramePreset.cmd                   Windows launcher
+aethertune/__main__.py            Desktop and diagnostic entry points
+aethertune/ui.py, theme.py        Dashboard, navigation and settings
+aethertune/workbench.py           Game library, config review and rollback UI
+aethertune/capture_ui.py          Live capture and recorded trace controls
+aethertune/hardware.py            Win32, DXGI, CIM and optional sensors
+aethertune/games.py               Launcher manifests and engine evidence
+aethertune/configs.py             Profiles, validation, backups and restoration
+aethertune/telemetry.py           PresentMon input and frame statistics
+aethertune/overlay.py             External HUD and global shortcuts
+aethertune/power.py, state.py     Power-session journal and local preferences
+tests/                           Isolated regression tests
+tools/                           Optional packaging and display-backed smoke test
+```
+
+## Verification
+
+```console
+python -B -m aethertune --diagnose
+python -B -m unittest discover -s tests -v
+python -B -m aethertune --analyze-csv examples/synthetic-frames.csv
+```
+
+Portable logic, UI handlers and CLI commands were verified on Linux. The example trace is synthetic, not a PC benchmark. A visible Windows UI, live ETW and real games still need a native test. [Verification scope](docs/QA.md). This download contains source and a launcher, not a standalone executable; see [optional Windows packaging](docs/PACKAGING-WINDOWS.md).
 
 ## Third-Party Projects and Documentation
 
-- [PresentMon](https://github.com/GameTechDev/PresentMon) is a separate tool for live frame measurements on Windows. Its executable is not bundled. See the [PresentMon Console documentation](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md) for the data format and command-line options.
-- [Python and Tkinter](https://docs.python.org/3/library/tkinter.html) provide the runtime and GUI toolkit. Python and Tcl/Tk are not bundled in this repository.
+- [Intel PresentMon](https://github.com/GameTechDev/PresentMon) supplies the optional external console collector. FramePreset uses its documented [console and CSV interface](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md) and checks the published executable digests for [2.3.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1) and [2.6.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1). PresentMon code and binaries are not bundled.
+- [CPython](https://github.com/python/cpython), [tkinter](https://docs.python.org/3/library/tkinter.html) and [Tcl/Tk](https://www.tcl.tk/) provide the interpreter and desktop widgets. This source distribution includes none of their binaries. An optional portable build retains the official runtime's [licenses and notices](https://docs.python.org/3/license.html).
+- [Epic's scalability reference](https://dev.epicgames.com/documentation/en-us/unreal-engine/scalability-reference-for-unreal-engine) and [Unity's command-line reference](https://docs.unity3d.com/2021.1/Documentation/Manual/CommandLineArguments.html) informed the supported settings. No engine code is included.
+- Microsoft documents the Windows APIs used here: [DXGI adapter descriptions](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_adapter_desc1), [extended window styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles), [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey), and [powercfg](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options).
 
-[MIT License](LICENSE).
+FramePreset's own code and documentation: [MIT License](LICENSE), Copyright (c) 2026 Get768. Third-party components retain their own licenses. Product names and links do not imply endorsement.
