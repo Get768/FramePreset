@@ -44,9 +44,44 @@ function Start-Fixture([string]$File,[string[]]$Arguments,[string]$Working,[int]
         return $text
     } finally { $process.Dispose() }
 }
-function Assert-DialogProof([string]$Text,[string]$Name) {
-    $pattern='(?m)^running 1 test\s*\n^test '+[regex]::Escape($Name)+' \.\.\. ok\r?\n\s*^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(\.[0-9]+)?s\s*\z'
-    if ($Text -cnotmatch $pattern) { throw 'Missing an exact named native Save dialog PASS.' }
+function Assert-DialogProof([string]$Text,[string]$Name,$Proof) {
+    $rows=@($Text -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    $Proof.runningOneTestHeaders=@($rows | Where-Object { $_ -ceq 'running 1 test' }).Count
+    $Proof.exactNamedTestPasses=@($rows | Where-Object { $_ -ceq "test $Name ... ok" }).Count
+    $Proof.exactOnePassSummaries=@($rows | Where-Object {
+        $_ -cmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(\.[0-9]+)?s$'
+    }).Count
+    if ($rows.Count -ne 3 -or $rows[0] -cne 'running 1 test' -or
+        $rows[1] -cne "test $Name ... ok" -or $Proof.exactOnePassSummaries -ne 1 -or
+        $Proof.runningOneTestHeaders -ne 1 -or $Proof.exactNamedTestPasses -ne 1) {
+        throw 'DIALOG_FIXTURE_NAMED_LIBTEST_PROOF_MISSING'
+    }
+}
+function Read-IsolatedProfileFootprint([string]$Profile) {
+    # Never follow reparse nodes. Only ordinary dirs on the known Explorer cache path
+    # and precisely named icon/thumbnail cache files are recognized as Shell bookkeeping.
+    $allow=[ordered]@{'Microsoft'=@('Windows'); 'Microsoft/Windows'=@('Explorer'); 'Microsoft/Windows/Explorer'=@()}
+    $todo=[Collections.Generic.Queue[string]]::new()
+    $todo.Enqueue('')
+    $shell=0; $other=0; $count=0
+    while ($todo.Count -gt 0) {
+        $base=$todo.Dequeue(); $here=if ($base) {Join-Path $Profile $base} else {$Profile}
+        foreach ($node in (Get-ChildItem -LiteralPath $here -Force)) {
+            $count++
+            if ($count -gt 128) { throw 'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT' }
+            $part=if ($base) {"$base/$($node.Name)"} else {$node.Name}
+            if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) { $other++; continue }
+            if ($node.PSIsContainer -and $allow.Contains($part)) {
+                $todo.Enqueue($part); $shell++; continue
+            }
+            if (-not $node.PSIsContainer -and ($part -ieq 'IconCache.db' -or
+                ($base -ieq 'Microsoft/Windows/Explorer' -and $node.Name -imatch '^(iconcache|thumbcache)_[a-z0-9_-]+\.db$'))) {
+                $shell++; continue
+            }
+            $other++
+        }
+    }
+    return [ordered]@{shell=$shell; unexpected=$other}
 }
 $proof=[ordered]@{
     schema=1; sourceCommit=$env:GITHUB_SHA; runnerImage=[string]$env:ImageVersion; status='failed'; stage='checkout'
@@ -100,14 +135,28 @@ try {
         $result=Start-Fixture $exe @('--exact',$name,'--ignored','--nocapture','--test-threads=1') $root 30 @{
             LOCALAPPDATA=$profile; TMP=$temp; TEMP=$temp
         }
-        Assert-DialogProof $result $name
-        if (@(Get-ChildItem -LiteralPath $profile -Force).Count -ne 0 -or @(Get-ChildItem -LiteralPath $temp -Force).Count -ne 0) {
-            throw 'Dialog fixture left data in its isolated temp or profile.'
-        }
+        $proof.stage='native-libtest-proof'
+        $proof.nativeTestExitedZero=$true
+        Assert-DialogProof $result $name $proof
+        $proof.exactNativeTestPassed=$true
+        $proof.ownProcessCdnInitDoneAndCancelQueued=$true
+        $proof.stage='isolated-footprint'
+        # The named Rust test checks unchanged owned fixture bytes before teardown.
+        $profileEntries=@(Get-ChildItem -LiteralPath $profile -Force)
+        $tempEntries=@(Get-ChildItem -LiteralPath $temp -Force)
+        $appEntries=@($profileEntries | Where-Object { $_.Name -like 'FramePreset*' })
+        $fixtureEntries=@($tempEntries | Where-Object { $_.Name -like 'FramePreset-summary-test-*' })
+        $proof.appProfileEntries=$appEntries.Count; $proof.appTempFixturesRemaining=$fixtureEntries.Count
+        $proof.otherIsolatedTempEntries=$tempEntries.Count-$fixtureEntries.Count
+        $footprint=Read-IsolatedProfileFootprint $profile
+        $proof.knownShellCacheEntries=$footprint.shell; $proof.unexpectedProfileEntries=$footprint.unexpected
+        if ($appEntries.Count -ne 0 -or $fixtureEntries.Count -ne 0) { throw 'DIALOG_FIXTURE_APP_ARTIFACTS_REMAIN' }
+        if ($footprint.unexpected -ne 0 -or $tempEntries.Count -ne 0) { throw 'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT' }
         $proof.status='passed'; $proof.stage='finished'; $proof.nativeSaveDialogCancelVerified=$true
     }
 } catch {
-    $proof.reason=if ($_.Exception.Message -in @('DIALOG_FIXTURE_PROCESS_TIMEOUT','DIALOG_FIXTURE_PROCESS_NONZERO')) {
+    $proof.reason=if ($_.Exception.Message -in @('DIALOG_FIXTURE_PROCESS_TIMEOUT','DIALOG_FIXTURE_PROCESS_NONZERO','DIALOG_FIXTURE_APP_ARTIFACTS_REMAIN',
+        'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT','DIALOG_FIXTURE_NAMED_LIBTEST_PROOF_MISSING')) {
         $_.Exception.Message
     } else {'DIALOG_FIXTURE_ASSERTION_FAILED'}
     throw "Native Save dialog verification failed at $($proof.stage): $($proof.reason)."
