@@ -11,7 +11,7 @@ if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitec
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $pin='1.85.1-x86_64-pc-windows-msvc'; $target='x86_64-pc-windows-msvc'
 $name='native::csv_file::native_dialog_tests::native_save_dialog_cancels_without_writes'
-$patchHash='bffa37f966d7daac4835972f5aa738aee77968960fd74fac98e7bfe7f7c1ab83'
+$patchHash='f351142b8130f67a68f66c0f8435c697d376e25ace9644f1e761232350ab6935'
 $receiptDir=Join-Path $repo 'dist/rust-save-dialog-fixture'
 if (Test-Path -LiteralPath $receiptDir) { throw 'Refusing to overwrite an existing dialog test receipt.' }
 $utf8=[Text.UTF8Encoding]::new($false,$true)
@@ -25,7 +25,7 @@ function Confirm-Canonical([string]$Path,[string]$Sha,[int]$Limit) {
     }
     return ,$bytes
 }
-function Start-Fixture([string]$File,[string[]]$Arguments,[string]$Working,[int]$Seconds,[hashtable]$Environment) {
+function Start-Fixture([string]$File,[string[]]$Arguments,[string]$Working,[int]$Seconds,[hashtable]$Environment,[Collections.IDictionary]$NativeTestProof) {
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=$File; $info.WorkingDirectory=$Working; $info.UseShellExecute=$false
     $info.RedirectStandardOutput=$true; $info.RedirectStandardError=$true
@@ -38,8 +38,21 @@ function Start-Fixture([string]$File,[string[]]$Arguments,[string]$Working,[int]
             try { $process.Kill($true); [void]$process.WaitForExit(3000) } catch { }
             throw 'DIALOG_FIXTURE_PROCESS_TIMEOUT'
         }
-        $text=$stdout.GetAwaiter().GetResult(); $discard=$stderr.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw 'DIALOG_FIXTURE_PROCESS_NONZERO' }
+        $text=$stdout.GetAwaiter().GetResult(); $errorText=$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            if ($null -ne $NativeTestProof -and $errorText.Length -le 16384) {
+                # Read only one explicitly permitted, path-free Rust cleanup line.
+                $messages=[regex]::Matches($errorText,'(?m)^FRAMEPRESET_DIALOG_CLEANUP stage=(cwd-read|cwd-restore|input|sentinel|empty-directory|directory-identity|directory|verify-absence) win32=([0-9]{1,10})\r?$')
+                if ($messages.Count -eq 1) {
+                    $code=[long]$messages[0].Groups[2].Value
+                    if ($code -le [int]::MaxValue) {
+                        $NativeTestProof.nativeCleanupFailureStage=$messages[0].Groups[1].Value
+                        $NativeTestProof.nativeCleanupWin32=$code
+                    }
+                }
+            }
+            throw 'DIALOG_FIXTURE_PROCESS_NONZERO'
+        }
         if ($text.Length -gt 16384) { throw 'Unexpected dialog fixture stdout length.' }
         return $text
     } finally { $process.Dispose() }
@@ -57,20 +70,74 @@ function Assert-DialogProof([string]$Text,[string]$Name,$Proof) {
         throw 'DIALOG_FIXTURE_NAMED_LIBTEST_PROOF_MISSING'
     }
 }
+function Get-ProfileEntryHint([string]$Parent,[string]$Entry,[bool]$Directory,[bool]$Reparse) {
+    # Never emit a filename supplied by Windows. Emit only exact, preselected leaf
+    # classifications inside this newly created throwaway profile.
+    $scope=if (-not $Parent) {'profile-root'} elseif ($Parent -ieq 'Microsoft') {'microsoft'}
+        elseif ($Parent -ieq 'Microsoft/Windows') {'windows'} elseif ($Parent -ieq 'Microsoft/Windows/Explorer') {'explorer'}
+        else {throw 'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT'}
+    $kind=if ($Reparse) {'reparse'} elseif ($Directory) {'directory'} else {'file'}
+    $label='unrecognized'
+    if ($scope -eq 'windows') {
+        $hints=@{
+            inetcache='windows-inet-cache'; inetcookies='windows-inet-cookies'
+            history='windows-history'; recent='windows-recent'; caches='windows-caches'; shell='windows-shell'
+            notifications='windows-notifications'; webcache='windows-web-cache'; 'Temporary Internet Files'='windows-temporary-internet-files'
+        }
+        if ($hints.ContainsKey($Entry)) { $label=$hints[$Entry] }
+    } elseif ($scope -eq 'explorer' -and $Entry -ieq 'ExplorerStartupLog.etl') {
+        $label='explorer-startup-log'
+    } elseif ($scope -eq 'profile-root' -and $Entry -ieq 'IconCache.db') {
+        $label='icon-cache-root'
+    } elseif ($scope -eq 'microsoft' -and $Entry -ieq 'CLR_v4.0') {
+        $label='microsoft-clr-cache'
+    }
+    return [ordered]@{location=$scope; type=$kind; knownLeafHint=$label}
+}
+function Read-FixtureTempHints([object[]]$Fixtures) {
+    # A fixture name comes from the test's own fixed prefix and hexadecimal token.
+    # Inspect entry names/types only, never contents or targets, and never recurse.
+    $results=@()
+    foreach ($fixture in @($Fixtures | Select-Object -First 4)) {
+        $plain=$fixture.PSIsContainer -and -not ($fixture.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        $recognized=$fixture.Name -cmatch '^FramePreset-summary-test-[a-f0-9]+-[a-f0-9]+-[a-f0-9]+$'
+        $hint=[ordered]@{ordinaryOwnedNameDirectory=($plain -and $recognized)}
+        if ($plain -and $recognized) {
+            $entries=@(Get-ChildItem -LiteralPath $fixture.FullName -Force | Select-Object -First 17)
+            $hint.entryCountCapped=$entries.Count; $hint.truncated=$entries.Count -gt 16
+            $hint.inputFiles=0; $hint.sentinelFiles=0; $hint.outputFiles=0; $hint.stagingFiles=0; $hint.otherEntries=0
+            foreach ($entry in @($entries | Select-Object -First 16)) {
+                if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    $hint.otherEntries++; continue
+                }
+                if ($entry.Name -ceq 'Synthetic frames.csv') {$hint.inputFiles++}
+                elseif ($entry.Name -ceq 'Existing summary.txt') {$hint.sentinelFiles++}
+                elseif ($entry.Name -ceq 'Сводка FramePreset.txt') {$hint.outputFiles++}
+                elseif ($entry.Name -cmatch '^\.framepreset-summary-[a-f0-9]+-[a-f0-9]+-[a-f0-9]+\.tmp$') {$hint.stagingFiles++}
+                else {$hint.otherEntries++}
+            }
+        }
+        $results+=@($hint)
+    }
+    return $results
+}
 function Read-IsolatedProfileFootprint([string]$Profile) {
     # Never follow reparse nodes. Only ordinary dirs on the known Explorer cache path
     # and precisely named icon/thumbnail cache files are recognized as Shell bookkeeping.
     $allow=[ordered]@{'Microsoft'=@('Windows'); 'Microsoft/Windows'=@('Explorer'); 'Microsoft/Windows/Explorer'=@()}
     $todo=[Collections.Generic.Queue[string]]::new()
     $todo.Enqueue('')
-    $shell=0; $other=0; $count=0
+    $shell=0; $other=0; $count=0; $hints=@()
     while ($todo.Count -gt 0) {
         $base=$todo.Dequeue(); $here=if ($base) {Join-Path $Profile $base} else {$Profile}
         foreach ($node in (Get-ChildItem -LiteralPath $here -Force)) {
             $count++
             if ($count -gt 128) { throw 'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT' }
             $part=if ($base) {"$base/$($node.Name)"} else {$node.Name}
-            if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) { $other++; continue }
+            if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                if ($hints.Count -lt 8) {$hints+=@(Get-ProfileEntryHint $base $node.Name $node.PSIsContainer $true)}
+                $other++; continue
+            }
             if ($node.PSIsContainer -and $allow.Contains($part)) {
                 $todo.Enqueue($part); $shell++; continue
             }
@@ -78,10 +145,11 @@ function Read-IsolatedProfileFootprint([string]$Profile) {
                 ($base -ieq 'Microsoft/Windows/Explorer' -and $node.Name -imatch '^(iconcache|thumbcache)_[a-z0-9_-]+\.db$'))) {
                 $shell++; continue
             }
+            if ($hints.Count -lt 8) {$hints+=@(Get-ProfileEntryHint $base $node.Name $node.PSIsContainer $false)}
             $other++
         }
     }
-    return [ordered]@{shell=$shell; unexpected=$other}
+    return [ordered]@{shell=$shell; unexpected=$other; unexpectedHints=$hints}
 }
 $proof=[ordered]@{
     schema=1; sourceCommit=$env:GITHUB_SHA; runnerImage=[string]$env:ImageVersion; status='failed'; stage='checkout'
@@ -93,8 +161,8 @@ try {
     $head=(Start-Fixture $git @('rev-parse','HEAD') $repo 10 @{}).Trim()
     if ($head -cne $env:GITHUB_SHA) { throw 'Unreviewed source commit.' }
     $proof.stage='audit-patch'
-    $bytes=Confirm-Canonical (Join-Path $PSScriptRoot 'native-save-dialog-test.patch') $patchHash 6554
-    if ($bytes.Length -ne 6201) { throw 'Unexpected dialog fixture patch length.' }
+    $bytes=Confirm-Canonical (Join-Path $PSScriptRoot 'native-save-dialog-test.patch') $patchHash 15000
+    if ($bytes.Length -ne 13035) { throw 'Unexpected dialog fixture patch length.' }
     # The package build uses the unpatched source. Only this test-only copy receives the verified patch.
     if (-not [Environment]::UserInteractive) {
         $proof.status='skipped'; $proof.stage='host-prerequisite'; $proof.reason='The runner window station is not interactive.'
@@ -112,11 +180,11 @@ try {
         $patch=Join-Path $root 'reviewed.patch'; [IO.File]::WriteAllBytes($patch,$bytes)
         $files=(Start-Fixture $git @('apply','--numstat',$patch) $tree 10 @{}).Trim() -split '\r?\n'
         if ($files.Count -ne 2 -or $files[0] -cnotmatch '^1\t0\tdocs/CSV\.md$' -or
-            $files[1] -cnotmatch '^65\t0\tsrc/native/csv_file\.rs$') { throw 'Unexpected patch scope.' }
+            $files[1] -cnotmatch '^165\t2\tsrc/native/csv_file\.rs$') { throw 'Unexpected patch scope.' }
         [void](Start-Fixture $git @('apply','--check',$patch) $tree 10 @{})
         [void](Start-Fixture $git @('apply',$patch) $tree 10 @{})
-        [void](Confirm-Canonical (Join-Path $tree $source) '2db86fe73996c8e7216d2e4eb12303d1ec659a4368fc05f19f2b2a3994d500d0' 17000)
-        [void](Confirm-Canonical (Join-Path $tree $doc) 'a59752d612bac3b024d1d74c2a1f3e5d74de6edd6b95fcb855b996bdb72b8d31' 5000)
+        [void](Confirm-Canonical (Join-Path $tree $source) '0295e3661089ac01709b6cb8d9ffae6c0c52e5a587906523a04c039e6c98fa0e' 23000)
+        [void](Confirm-Canonical (Join-Path $tree $doc) '2608271b0b18d68b714ee9bb9582767b8a8e90e73d37dd03705bb7e20c0dc40e' 5000)
         $proof.stage='pinned-toolchain'
         $rustup=(Get-Command rustup.exe -CommandType Application | Select-Object -First 1).Source
         # No compiler setup or secrets are shared with the package step.
@@ -134,12 +202,13 @@ try {
         $proof.stage='actual-modal-cancel'
         $result=Start-Fixture $exe @('--exact',$name,'--ignored','--nocapture','--test-threads=1') $root 30 @{
             LOCALAPPDATA=$profile; TMP=$temp; TEMP=$temp
-        }
+        } $proof
         $proof.stage='native-libtest-proof'
         $proof.nativeTestExitedZero=$true
         Assert-DialogProof $result $name $proof
         $proof.exactNativeTestPassed=$true
         $proof.ownProcessCdnInitDoneAndCancelQueued=$true
+        $proof.ownedFixtureBytesAndExplicitTeardownVerified=$true
         $proof.stage='isolated-footprint'
         # The named Rust test checks unchanged owned fixture bytes before teardown.
         $profileEntries=@(Get-ChildItem -LiteralPath $profile -Force)
@@ -150,6 +219,8 @@ try {
         $proof.otherIsolatedTempEntries=$tempEntries.Count-$fixtureEntries.Count
         $footprint=Read-IsolatedProfileFootprint $profile
         $proof.knownShellCacheEntries=$footprint.shell; $proof.unexpectedProfileEntries=$footprint.unexpected
+        $proof.unexpectedProfileEntryHints=@($footprint.unexpectedHints)
+        $proof.ownedTempFixtureHints=@(Read-FixtureTempHints $fixtureEntries)
         if ($appEntries.Count -ne 0 -or $fixtureEntries.Count -ne 0) { throw 'DIALOG_FIXTURE_APP_ARTIFACTS_REMAIN' }
         if ($footprint.unexpected -ne 0 -or $tempEntries.Count -ne 0) { throw 'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT' }
         $proof.status='passed'; $proof.stage='finished'; $proof.nativeSaveDialogCancelVerified=$true
