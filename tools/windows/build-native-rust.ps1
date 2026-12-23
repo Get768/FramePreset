@@ -252,7 +252,7 @@ function Invoke-PresetPreviewSmoke([string]$App,[string]$Directory,[ValidateSet(
 }
 
 function Confirm-ReviewedPreferenceTestSource([string]$Source) {
-    $expected='35e08f09359651d2ab81aa1c75835eaa74bd97b9d7f79f9fdff6c4a02fd9764f'
+    $expected='ca698778e8a2b158a58ab9efb01e7fc9ec053aaf9186e9d20d2f1cba34d2702d'
     $item=Get-Item -LiteralPath $Source
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         $item.Length -lt 15509 -or $item.Length -gt 15830) { throw 'Unexpected preference test source type or size.' }

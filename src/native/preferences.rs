@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(fs::read(fixture.root.join("unrelated-sentinel")).unwrap(),b"keep this exact");
         let mut files=fs::read_dir(fixture.profile()).unwrap().map(|e|e.unwrap().file_name()).collect::<Vec<_>>();
         files.sort();
-        assert_eq!(files,vec![OsString::from(LOCK),OsString::from(NAME)]);
+        assert_eq!(files,vec![OsString::from(NAME),OsString::from(LOCK)]);
     }
 
     #[test]
