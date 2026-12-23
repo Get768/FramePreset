@@ -48,3 +48,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Compare dashboard resources with FramePreset 0.9.3
+        shell: pwsh
+        timeout-minutes: 8
+        continue-on-error: true
+        run: ./tools/windows/benchmark-dashboard.ps1
+      - name: Upload the separate dashboard benchmark receipt
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FramePreset-RustPreview-Dashboard-Benchmark
+          path: |
+            dist/rust-dashboard-benchmark/dashboard-benchmark-receipt.json
+            dist/rust-dashboard-benchmark/raw-dashboard.json
+          if-no-files-found: ignore
+          retention-days: 7
