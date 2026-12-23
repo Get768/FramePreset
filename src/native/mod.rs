@@ -83,9 +83,9 @@ unsafe fn system_language()->usize {
     0
 }
 
-pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, csv_smoke:Option<String>,steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool) -> Result<(), String> {
+pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, csv_smoke:Option<String>,steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,csv_export_smoke:bool) -> Result<(), String> {
     let store=if smoke{None}else{preferences::Store::production()};
-    open_impl(smoke,preferred,fixtures,csv_smoke,steam_smoke,preset_smoke,store,None)
+    open_impl(smoke,preferred,fixtures,csv_smoke,steam_smoke,preset_smoke,csv_export_smoke,store,None)
 }
 
 struct PreferenceCheck {
@@ -93,7 +93,7 @@ struct PreferenceCheck {
     #[cfg(test)] expected:usize,
 }
 fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_smoke:Option<String>,
-             steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,store:Option<preferences::Store>,
+             steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,csv_export_smoke:bool,store:Option<preferences::Store>,
              preferences_check:Option<PreferenceCheck>)->Result<(),String>{
     // All HWNDs and GDI resources below belong to this UI thread. RefCell borrows
     // are released before any call which can synchronously re-enter the window proc.
@@ -167,6 +167,7 @@ fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_s
         if preset_smoke {preset_ui::smoke(w);}
         else if let Some(path)=steam_smoke {steam_ui::start(w,Some(path),true);}
         else if let Some(path)=csv_smoke {csv_ui::start(w,path,None,true);}
+        else if csv_export_smoke {csv_ui::start_export_smoke(w);}
         else if smoke && PostMessageW(w, WM_TOGGLE_TEST, 0, 0) == 0 {
             DestroyWindow(w);
             return Err(os_error("Could not schedule GUI smoke action"));
@@ -220,7 +221,7 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             cancel_motion(w);
             steam_ui::command(w,a as u16);
         }
-        0x0111 if matches!(a as u16,csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY) && (a>>16) as u16==0 => {
+        0x0111 if matches!(a as u16,csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|csv_ui::EXPORT) && (a>>16) as u16==0 => {
             cancel_motion(w);
             csv_ui::command(w,a as u16);
         }
@@ -233,7 +234,7 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             }
         }
         0x0201 => { cancel_motion(w); return DefWindowProcW(w,msg,a,b); }
-        0x002B if matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK) && b != 0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
+        0x002B if matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|csv_ui::EXPORT|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK) && b != 0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
         WM_TIMER => match a {
             T_MOTION => tick_motion(w),
             T_SENSOR => {
@@ -299,7 +300,7 @@ unsafe fn tick_motion(w: HWND) {
 
 #[cfg(test)]
 fn test_preference_window(store:preferences::Store,change:Option<usize>,expected:usize)->Result<(),String>{
-    open_impl(true,None,None,None,None,false,Some(store),Some(PreferenceCheck{change,expected}))
+    open_impl(true,None,None,None,None,false,false,Some(store),Some(PreferenceCheck{change,expected}))
 }
 
 unsafe fn select_language(w:HWND,language:usize) {

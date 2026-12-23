@@ -306,3 +306,37 @@ mod tests {
         assert_eq!(recording(999,"Open CSV…"),Some("Open CSV…"));
     }
 }
+
+
+#[derive(Clone,Copy)]
+pub enum SummaryText {Button,Title,TextFile,Saved,LocalFile,NameExists,Failed}
+
+pub fn summary_text(language:usize,message:SummaryText)->&'static str {
+    let labels=&SUMMARY_TEXT[message as usize];
+    labels.get(language).copied().unwrap_or(labels[0])
+}
+
+// Same language order as LOCALES. The exported text itself uses stable English fields.
+const SUMMARY_TEXT:[[&str;SHIPPED];7]=[
+    ["Save summary…","Сохранить сводку…","Guardar resumen…","Salvar resumo…","Bericht speichern…","Enregistrer le résumé…","保存摘要…","概要を保存…","Özeti kaydet…","Zapisz podsumowanie…"],
+    ["Save the offline frame summary","Сохранить сводку по записи","Guardar el resumen de la grabación","Salvar o resumo da gravação","Zusammenfassung der Aufzeichnung speichern","Enregistrer le résumé de l’enregistrement","保存离线帧摘要","記録したフレームの概要を保存","Kayıt özetini kaydet","Zapisz podsumowanie nagrania"],
+    ["Text files","Текстовые файлы","Archivos de texto","Arquivos de texto","Textdateien","Fichiers texte","文本文件","テキスト ファイル","Metin dosyaları","Pliki tekstowe"],
+    ["Summary saved.","Сводка сохранена.","Resumen guardado.","Resumo salvo.","Bericht gespeichert.","Résumé enregistré.","摘要已保存。","概要を保存しました。","Özet kaydedildi.","Zapisano podsumowanie."],
+    ["Choose a new .txt file on a fixed local drive.","Выберите новый файл .txt на локальном диске.","Elige un archivo .txt nuevo en un disco local fijo.","Escolha um novo arquivo .txt em um disco local fixo.","Wähle eine neue .txt-Datei auf einem lokalen Laufwerk.","Choisissez un nouveau fichier .txt sur un disque local fixe.","请在本地固定驱动器上选择新的 .txt 文件。","ローカルの固定ドライブに新しい .txt ファイルを選んでください。","Sabit bir yerel sürücüde yeni bir .txt dosyası seçin.","Wybierz nowy plik .txt na lokalnym dysku stałym."],
+    ["That file already exists. Choose a new name.","Такой файл уже есть. Выберите другое имя.","Ese archivo ya existe. Elige otro nombre.","Esse arquivo já existe. Escolha outro nome.","Die Datei existiert bereits. Wähle einen neuen Namen.","Ce fichier existe déjà. Choisissez un autre nom.","该文件已存在。请选择其他名称。","ファイルが既にあります。別の名前を選んでください。","Bu dosya zaten var. Başka bir ad seçin.","Ten plik już istnieje. Wybierz inną nazwę."],
+    ["Could not save the summary.","Не удалось сохранить сводку.","No se pudo guardar el resumen.","Não foi possível salvar o resumo.","Der Bericht konnte nicht gespeichert werden.","Impossible d’enregistrer le résumé.","无法保存摘要。","概要を保存できませんでした。","Özet kaydedilemedi.","Nie udało się zapisać podsumowania."],
+];
+
+#[cfg(test)]
+#[test]
+fn summary_labels_cover_shipped_languages() {
+    use SummaryText::*;
+    for message in [Button,Title,TextFile,Saved,LocalFile,NameExists,Failed] {
+        let english=summary_text(0,message);
+        assert_eq!(summary_text(SHIPPED,message),english);
+        for id in 1..SHIPPED {
+            let text=summary_text(id,message);
+            assert!(!text.is_empty() && text!=english);
+        }
+    }
+}

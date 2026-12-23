@@ -15,11 +15,15 @@ function Invoke-Checked([string]$File, [string[]]$Arguments) {
     & $File @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($File)) exited $LASTEXITCODE." }
 }
-function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, [int]$Seconds, [int[]]$Allowed = @(0), [switch]$CaptureStdout) {
+function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, [int]$Seconds, [int[]]$Allowed = @(0), [switch]$CaptureStdout,
+    [Collections.IDictionary]$ChildEnvironment) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $File; $start.WorkingDirectory = $Directory; $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $CaptureStdout.IsPresent
     foreach ($arg in $Arguments) { [void]$start.ArgumentList.Add($arg) }
+    if ($null -ne $ChildEnvironment) {
+        foreach ($key in $ChildEnvironment.Keys) { $start.Environment[$key] = [string]$ChildEnvironment[$key] }
+    }
     $process = [Diagnostics.Process]::Start($start)
     try {
         if ($CaptureStdout) { $stdout=$process.StandardOutput.ReadToEndAsync() }
@@ -141,6 +145,47 @@ function Invoke-OfflineCsvSmoke([string]$App, $Proof, $Fixture, [string]$Directo
         if (Test-Path -LiteralPath $Fixture.missing) { throw 'The CSV import unexpectedly created the missing fixture.' }
     }
     return [ordered]@{status='passed'; nativeRecordedDataRoute=$true; missingFileCheck=$(if ($CheckMissing) {'passed'} else {'not-run'})}
+}
+
+function Confirm-ReviewedCsvExportSources([string]$Repository) {
+    $expected = [ordered]@{
+        'src/main.rs'='735460da3367c485779ca0cfeedb26de286f030725b76061439559807d1d91a6'
+        'src/csv_model.rs'='1f01dc917c94dd4133670b25f4b296dd58a6a3b7b56bd3d3012fddcdf749818d'
+        'src/native/csv_file.rs'='3086914a33752daf154bb6f2bb22bf25edf1ba0049dafa2df1c3918954dcd4da'
+        'src/native/csv_ui.rs'='d201c778e8d3f592ca0f748871625b1f0c2b975b193136d3779faa246f27069c'
+        'src/native/mod.rs'='16fc749b49f157864fef2a868dd6f96996f5b15f172a12f8fbdb41a2e958dbe2'
+    }
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    foreach ($relative in $expected.Keys) {
+        $file = Get-Item -LiteralPath (Join-Path $Repository $relative)
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $file.Length -lt 1 -or $file.Length -gt 65536) { throw 'Unexpected CSV export acceptance source type or size.' }
+        $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($file.FullName)).Replace("`r`n","`n"))
+        $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        if ($sha -cne $expected[$relative]) { throw "Changed reviewed CSV export source: $relative." }
+    }
+    return $expected
+}
+
+function Invoke-CsvExportSmoke([string]$App,[string]$Directory,[ValidateSet('en-US','ru')][string]$Language,[switch]$CheckUsage) {
+    $sandbox=Join-Path $Directory ('Isolated summary smoke '+[Guid]::NewGuid().ToString('N'))
+    $profile=Join-Path $sandbox 'LocalAppData'; $temp=Join-Path $sandbox 'Temp'
+    [void][IO.Directory]::CreateDirectory($profile); [void][IO.Directory]::CreateDirectory($temp)
+    $environment=@{LOCALAPPDATA=$profile; TMP=$temp; TEMP=$temp}
+    [void](Start-Bounded $App @('--csv-export-self-test') $sandbox 15 -ChildEnvironment $environment)
+    [void](Start-Bounded $App @('--csv-export-gui-smoke','--language',$Language) $sandbox 30 -ChildEnvironment $environment)
+    if ($CheckUsage) {
+        [void](Start-Bounded $App @('--csv-export-gui-smoke','--unexpected-smoke-argument') $sandbox 15 @(2) -ChildEnvironment $environment)
+    }
+    if (@(Get-ChildItem -LiteralPath $profile -Force).Count -ne 0 -or @(Get-ChildItem -LiteralPath $temp -Force).Count -ne 0) {
+        throw 'CSV export smoke wrote outside its transient fixture or retained fixture files.'
+    }
+    return [ordered]@{
+        status='passed'; language=$Language; nativeSaveButtonTested=$true; formatterSelfTestPassed=$true
+        injectedChooserCancelPassed=$true; exactUnicodeOutputAndExistingSentinelPassed=$true
+        inputUnchangedAndFixtureRemoved=$true; isolatedLocalAppDataStayedEmpty=$true
+        unexpectedArgumentCheck=$(if ($CheckUsage) {'passed'} else {'not-run'})
+    }
 }
 
 function New-ReviewedSteamSmokeFixture([string]$Source, [string]$Directory) {
@@ -337,6 +382,9 @@ try {
     if ([version]$version -ge [version]'0.1.2') {
         $csvFixture=New-ReviewedCsvSmokeFixture (Join-Path $repo 'examples\synthetic-frames.csv') $work
     }
+    $csvExportSources=$null
+    $csvExportProof=[ordered]@{status='not-applicable'; modalSaveDialogTested=$false}
+    if ([version]$version -ge [version]'0.1.7') { $csvExportSources=Confirm-ReviewedCsvExportSources $repo }
     $steamFixture=$null
     $steamProof=[ordered]@{status='not-applicable'; registryDiscoveryTested=$false; realSteamFilesTested=$false; pickerModalTested=$false}
     if ([version]$version -ge [version]'0.1.4') {
@@ -434,6 +482,14 @@ try {
             liveCaptureTested=$false; modalPickerTested=$false
         }
     }
+    if ($null -ne $csvExportSources) {
+        $csvExportProof=[ordered]@{
+            status='passed'; fixture='embedded synthetic recording'; fixtureSha256=$csvFixture.sha256
+            reviewedSourceSha256=$csvExportSources; chooser='injected synthetic results'; modalSaveDialogTested=$false
+            portable=Invoke-CsvExportSmoke $portableApp $work 'en-US' -CheckUsage
+            installed=Invoke-CsvExportSmoke $installedApp $work 'ru'
+        }
+    }
     if ($null -ne $steamFixture) {
         $steamProof=[ordered]@{
             status='passed'; fixture='examples/steam-fixture'; fixtureManifest=$steamFixture.manifest; syntheticAppId=989898901
@@ -469,6 +525,7 @@ try {
         uninstallRemovedApplication=$true; baselineAndPreviewAppDataCanariesPreserved=$true
         nativeForegroundTargetSwitching=$focus; liveCaptureTested=$false; realGameFilesTested=$false
         offlineCsvAcceptance=$csvProof
+        offlineCsvExportAcceptance=$csvExportProof
         syntheticSteamInventoryAcceptance=$steamProof
         syntheticPresetPreviewAcceptance=$presetProof
         nativePreferenceRestartAcceptance=$preferenceProof

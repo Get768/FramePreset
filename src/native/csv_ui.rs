@@ -1,12 +1,13 @@
 //! Native recording screen. Recorded measurements never reach the live HUD.
-use super::{csv_file::{self,LoadError},ffi::*,card,block,client,dpi,dp,logical,rect_pixels,text,utf16,with};
-use crate::{csv_model::{optional_pid,plot},design::{palette as p,Rect},frame_analysis::{Error,Snapshot,Status}};
+use super::{csv_file::{self,LoadError,SaveError,SummaryFixture},ffi::*,card,block,client,dpi,dp,logical,rect_pixels,text,utf16,with};
+use crate::{csv_model::{optional_pid,plot,summary},design::{palette as p,Rect},frame_analysis::{Error,Snapshot,Status}};
 use std::{ptr::{null,null_mut},sync::mpsc::{self,Receiver,TryRecvError},thread};
 
 pub const OPEN:u16=103;
 pub const BACK:u16=104;
 pub const RETRY:u16=105;
 pub const PID:u16=106;
+pub const EXPORT:u16=116;
 pub const TIMER:usize=5;
 pub const DEADLINE:usize=6;
 
@@ -18,9 +19,11 @@ pub struct Pane {
     result:Option<Result<Snapshot,LoadError>>,
     pending:Option<Receiver<Result<Snapshot,LoadError>>>,
     smoke:bool,
+    export_status:Option<Result<(),SaveError>>,
+    export_fixture:Option<SummaryFixture>,
 }
 #[derive(Clone, Copy)]
-struct Controls { open:HWND, back:HWND, pid:HWND, retry:HWND }
+struct Controls { open:HWND, back:HWND, pid:HWND, retry:HWND, export:HWND }
 
 fn tr(en:&'static str,ru:&'static str)->&'static str {
     let locale=with(|s|s.language).unwrap_or_default();
@@ -35,8 +38,9 @@ pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
         back:make("BUTTON",tr("Back to overview","Назад к обзору"),BACK,0x4001_000B),
         pid:make("EDIT","",PID,0x4081_2080),
         retry:make("BUTTON",tr("Apply PID","Выбрать PID"),RETRY,0x4001_000B),
+        export:make("BUTTON",export_copy(crate::i18n::SummaryText::Button),EXPORT,0x4801_000B),
     };
-    if [c.open,c.back,c.pid,c.retry].iter().any(|h|h.is_null()) {
+    if [c.open,c.back,c.pid,c.retry,c.export].iter().any(|h|h.is_null()) {
         return Err("Could not create the recording controls.".into());
     }
     SendMessageW(c.pid,0x00C5,10,0); // EM_SETLIMITTEXT.
@@ -49,7 +53,8 @@ pub unsafe fn relabel(){
     if let Some(c)=with(|s|s.csv.controls).flatten() {
         for (h,label) in [(c.open,tr("Open CSV…","Открыть CSV…")),
                            (c.back,tr("Back to overview","Назад к обзору")),
-                           (c.retry,tr("Apply PID","Выбрать PID"))] {
+                           (c.retry,tr("Apply PID","Выбрать PID")),
+                           (c.export,export_copy(crate::i18n::SummaryText::Button))] {
             SetWindowTextW(h,utf16(label).as_ptr()); InvalidateRect(h,null(),0);
         }
     }
@@ -57,7 +62,9 @@ pub unsafe fn relabel(){
 
 pub unsafe fn layout(w:HWND){
     let steam=super::steam_ui::visible()||super::preset_ui::visible();
-    let Some((c,show,b,retry))=with(|s|s.csv.controls.map(|c|(c,s.csv.visible,s.button,s.csv.file.is_some()))).flatten() else{return;};
+    let Some((c,show,b,retry,can_export))=with(|s|s.csv.controls.map(|c|
+        (c,s.csv.visible,s.button,s.csv.file.is_some(),s.csv.pending.is_none() &&
+            s.csv.result.as_ref().is_some_and(|r|r.as_ref().is_ok_and(|v|v.status==Status::Offline))))).flatten() else{return;};
     let l=logical(w);
     let r=l.hero;
     let x=l.main.x+14;
@@ -65,12 +72,16 @@ pub unsafe fn layout(w:HWND){
     let mv=|hwnd:HWND,x:i32,y:i32,width:i32,height:i32| SetWindowPos(hwnd,null_mut(),
         dp(w,x),dp(w,y),dp(w,width),dp(w,height),0x14);
     if show {
-        mv(c.open,x,top,142,36); mv(c.back,x+153,top,170,36);
+        let slot=((l.main.w-28-20)/3).clamp(72,200);
+        mv(c.open,x,top,slot,36); mv(c.back,x+slot+10,top,slot,36);
+        mv(c.export,x+(slot+10)*2,top,slot,36);
         mv(c.pid,x+165,top+53,84,28); mv(c.retry,x+261,top+49,120,36);
     } else {
         mv(c.open,r.x+222,r.y+112,145,40);
     }
-    for (h,show) in [(b,!show&&!steam),(c.open,!steam),(c.back,show&&!steam),(c.pid,show&&!steam),(c.retry,show&&retry&&!steam)] {
+    EnableWindow(c.export,i32::from(show&&can_export&&!steam));
+    for (h,show) in [(b,!show&&!steam),(c.open,!steam),(c.back,show&&!steam),(c.pid,show&&!steam),
+                    (c.retry,show&&retry&&!steam),(c.export,show&&can_export&&!steam)] {
         if !h.is_null() {ShowWindow(h,if show{5}else{0});}
     }
 }
@@ -106,7 +117,37 @@ unsafe fn pid()->Result<Option<u32>,LoadError>{
         .map_err(|_|LoadError::Parser(Error::InvalidPid))
 }
 
+fn export_copy(message:crate::i18n::SummaryText)->&'static str {
+    crate::i18n::summary_text(with(|s|s.language).unwrap_or_default(),message)
+}
+
+unsafe fn export(w:HWND) {
+    use crate::i18n::SummaryText::{Title,TextFile};
+    if super::steam_ui::visible() || super::preset_ui::visible(){return;}
+    let eligible=with(|s|{
+        if !s.csv.visible || s.csv.pending.is_some(){return None;}
+        let result=summary(s.csv.result.as_ref()?.as_ref().ok()?)?;
+        Some((result,s.csv.export_fixture.as_ref().map(SummaryFixture::selected)))
+    }).flatten();
+    let Some((report,fixture))=eligible else{return;};
+    with(|s|s.csv.export_status=None);
+    let selected=match fixture {Some(path)=>Ok(path),None=>csv_file::pick_summary(w,export_copy(Title),export_copy(TextFile))};
+    let result=match selected {
+        Ok(Some(path))=>Some(csv_file::save_summary(&path,report.as_bytes())),
+        Ok(None)=>None,
+        Err(error)=>Some(Err(error)),
+    };
+    with(|s|{
+        s.csv.export_status=result;
+        if result==Some(Ok(())){
+            if let Some(fixture)=s.csv.export_fixture.as_mut(){fixture.note_export();}
+        }
+    });
+    InvalidateRect(w,null(),0);
+}
+
 pub unsafe fn command(w:HWND,command:u16){
+    if command==EXPORT {export(w);return;}
     if command==BACK {
         with(|s|s.csv.visible=false);
         super::layout_control(w); InvalidateRect(w,null(),0); return;
@@ -130,7 +171,7 @@ pub unsafe fn command(w:HWND,command:u16){
     }
 }
 unsafe fn show_error(w:HWND,error:LoadError) {
-    with(|s|{s.csv.visible=true;s.csv.result=Some(Err(error));});
+    with(|s|{s.csv.visible=true;s.csv.result=Some(Err(error));s.csv.export_status=None;});
     super::layout_control(w); InvalidateRect(w,null(),0);
 }
 
@@ -144,7 +185,7 @@ pub unsafe fn start(w:HWND,file:String,filter:Option<u32>,smoke:bool) {
         if smoke { fail_smoke(w); }else{show_error(w,LoadError::Unreadable);}
         return;
     }
-    with(|s|{s.csv.pending=Some(rx); s.csv.visible=true;s.csv.result=None;s.csv.file=Some(file);s.csv.smoke=smoke;});
+    with(|s|{s.csv.pending=Some(rx); s.csv.visible=true;s.csv.result=None;s.csv.file=Some(file);s.csv.smoke=smoke;s.csv.export_status=None;});
     if smoke && SetTimer(w,DEADLINE,15000,null_mut())==0 {fail_smoke(w);return;}
     super::layout_control(w); InvalidateRect(w,null(),0);
 }
@@ -165,19 +206,53 @@ pub unsafe fn poll(w:HWND) {
         if smoke {
             KillTimer(w,DEADLINE);
             UpdateWindow(w); // The normal recording UI paints the imported data.
-            if passed {DestroyWindow(w);}else{fail_smoke(w);}
+            let export_fixture=with(|s|s.csv.export_fixture.is_some()).unwrap_or_default();
+            if passed && export_fixture {finish_export_smoke(w);}
+            else if passed {DestroyWindow(w);}else{fail_smoke(w);}
         }
     }
 }
 
+pub unsafe fn start_export_smoke(w:HWND) {
+    if let Ok(fixture)=SummaryFixture::new() {
+        if let Some(path)=fixture.input(){
+            with(|s|s.csv.export_fixture=Some(fixture));
+            start(w,path,None,true);
+            return;
+        }
+    }
+    with(|s|s.error=Some("Could not stage the isolated summary fixture.".into()));
+    DestroyWindow(w);
+}
+
+unsafe fn finish_export_smoke(w:HWND) {
+    let details=with(|s|Some((s.csv.controls?.export,summary(s.csv.result.as_ref()?.as_ref().ok()?)?))).flatten();
+    let mut passed=false;
+    if let Some((button,expected))=details {
+        if IsWindowVisible(button)!=0 {
+            passed=true;
+            for (choice,status) in [(0,None),(1,Some(Ok(()))),(2,Some(Err(SaveError::Exists)))] {
+                with(|s|{if let Some(fixture)=s.csv.export_fixture.as_mut(){fixture.choice=choice;}});
+                SendMessageW(button,0x00F5,0,0); // BM_CLICK through the real Save button.
+                let check=with(|s|s.csv.export_status==status && s.csv.export_fixture.as_ref()
+                    .is_some_and(|fixture|fixture.check((choice!=0).then_some(expected.as_str())))).unwrap_or_default();
+                if !check {passed=false;break;}
+            }
+        }
+    }
+    if !passed{with(|s|s.error=Some("Offline summary GUI smoke failed.".into()));}
+    DestroyWindow(w);
+}
+
 pub unsafe fn fail_smoke(w:HWND){
-    with(|s|s.error=Some("Local CSV recording smoke failed.".into()));
+    with(|s|s.error=Some(if s.csv.export_fixture.is_some(){"Offline summary recording load failed."}
+        else{"Local CSV recording smoke failed."}.into()));
     KillTimer(w,TIMER);KillTimer(w,DEADLINE);DestroyWindow(w);
 }
 
 pub fn label(id:u16)->&'static str {
     match id {OPEN=>tr("Open CSV…","Открыть CSV…"),BACK=>tr("Back to overview","Назад к обзору"),
-              RETRY=>tr("Apply PID","Выбрать PID"),_=>""}
+              RETRY=>tr("Apply PID","Выбрать PID"),EXPORT=>export_copy(crate::i18n::SummaryText::Button),_=>""}
 }
 fn metric(value:Option<f64>)->String {value.map_or_else(||"—".into(),|x|format!("{x:.1}"))}
 
@@ -185,7 +260,14 @@ pub unsafe fn paint(w:HWND,dc:HDC){
     let l=logical(w);let d=dpi(w);let client=client(w);let x=l.main.x+14;let y=l.main.y;
     let width=(l.main.w-28).max(10);
     text(dc,Rect::new(x,y+3,width,32),d,tr("CSV recording","Запись CSV"),26,true,p::TEXT,false);
-    text(dc,Rect::new(x,y+39,width,26),d,tr("Recorded frames, not live FPS","Записанные кадры, не текущий FPS"),13,false,p::WARN,false);
+    text(dc,Rect::new(x,y+39,width,22),d,tr("Recorded frames, not live FPS","Записанные кадры, не текущий FPS"),13,false,p::WARN,false);
+    if let Some(status)=with(|s|s.csv.export_status).flatten(){
+        use crate::i18n::SummaryText::{Saved,LocalFile,NameExists,Failed};
+        let message=match status {Ok(())=>Saved,Err(SaveError::Location)=>LocalFile,
+            Err(SaveError::Exists)=>NameExists,Err(SaveError::Unwritable)=>Failed};
+        text(dc,Rect::new(x,y+62,width,17),d,export_copy(message),12,false,
+             if status.is_ok(){p::GOOD}else{p::ERROR},false);
+    }
     text(dc,Rect::new(x,y+135,159,27),d,tr("CSV process ID (optional)","PID в CSV (необязательно)"),12,false,p::MUTED,false);
     let data=with(|s|s.csv.result.as_ref().map(|r| match r {
         Ok(sample)=>Ok(sample.clone()),Err(e)=>Err(match e {

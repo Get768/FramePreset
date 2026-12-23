@@ -1,7 +1,8 @@
-//! Native picker and local read-only file intake. No elevated access, hyperlinks or execution.
+//! Native CSV intake and explicit, no-overwrite text export.
 use super::{ffi::{Handle,HWND,FILETIME,CloseHandle},utf16};
-use crate::{csv_model::local_csv_parts, frame_analysis::{self,Snapshot}};
-use std::{io::{self,Read},mem::{size_of,zeroed},ptr::{null,null_mut}};
+use crate::{csv_model::{local_csv_parts,local_summary_parts}, frame_analysis::{self,Snapshot}};
+use std::{fs,io::{self,Read,Write},mem::{offset_of,size_of,zeroed},path::PathBuf,ptr::null_mut,
+          sync::atomic::{AtomicU64,Ordering},time::{SystemTime,UNIX_EPOCH}};
 
 #[repr(C)]
 struct OpenDialog {
@@ -22,6 +23,7 @@ const _: [();52]=[();size_of::<FileInfo>()];
 #[link(name="comdlg32")]
 extern "system" {
     fn GetOpenFileNameW(dialog:*mut OpenDialog)->i32;
+    fn GetSaveFileNameW(dialog:*mut OpenDialog)->i32;
     fn CommDlgExtendedError()->u32;
 }
 
@@ -32,6 +34,9 @@ extern "system" {
     fn GetFileType(file:Handle)->u32;
     fn GetFileInformationByHandle(file:Handle,info:*mut FileInfo)->i32;
     fn ReadFile(file:Handle,buffer:Handle,len:u32,used:*mut u32,overlapped:Handle)->i32;
+    fn WriteFile(file:Handle,buf:*const std::ffi::c_void,size:u32,written:*mut u32,overlapped:Handle)->i32;
+    fn FlushFileBuffers(file:Handle)->i32;
+    fn SetFileInformationByHandle(file:Handle,class:u32,info:*const std::ffi::c_void,size:u32)->i32;
 }
 
 pub enum LoadError { Location, Unreadable, TooLarge, Parser(frame_analysis::Error) }
@@ -111,4 +116,167 @@ pub fn load(path:&str,pid:Option<u32>)->Result<Snapshot,LoadError> {
     let bytes=(u64::from(info.size_hi)<<32)|u64::from(info.size_lo);
     if bytes>frame_analysis::MAX_CSV_BYTES as u64 {return Err(LoadError::TooLarge);}
     frame_analysis::analyze_csv(reader,pid).map_err(LoadError::Parser)
+}
+
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum SaveError { Location, Exists, Unwritable }
+
+pub(super) unsafe fn pick_summary(w:HWND,title:&str,description:&str)->Result<Option<String>,SaveError> {
+    let mut buffer=[0u16;2048];
+    let suggested=utf16("FramePreset summary.txt");
+    buffer[..suggested.len()].copy_from_slice(&suggested);
+    let filter=utf16(&format!("{description} (*.txt)\0*.txt\0"));
+    let caption=utf16(title);
+    let txt=utf16("txt");
+    let mut dialog:OpenDialog=zeroed();
+    dialog.size=size_of::<OpenDialog>() as u32;
+    dialog.owner=w;
+    dialog.filter=filter.as_ptr();
+    dialog.filter_index=1;
+    dialog.file=buffer.as_mut_ptr();
+    dialog.file_max=buffer.len() as u32;
+    dialog.title=caption.as_ptr();
+    dialog.default_ext=txt.as_ptr();
+    // Explorer, path must exist, no cwd/recent change or link dereference.
+    // OFN_NOTESTFILECREATE: the dialog itself must not create a file.
+    // Do not request a Windows overwrite prompt: replacement is never allowed.
+    dialog.flags=0x0008_0000|0x0000_0800|0x0000_0008|0x0200_0000|0x0010_0000|0x0001_0000;
+    if GetSaveFileNameW(&mut dialog)==0 {
+        return if CommDlgExtendedError()==0 {Ok(None)}else{Err(SaveError::Unwritable)};
+    }
+    let end=buffer.iter().position(|v|*v==0).ok_or(SaveError::Location)?;
+    String::from_utf16(&buffer[..end]).map(Some).map_err(|_|SaveError::Location)
+}
+
+#[repr(C)]
+struct NewName { replace:u32, root:Handle, name_bytes:u32, name:[u16;2048] }
+const _: [();20]=[();offset_of!(NewName,name)];
+static NEXT_NAME:AtomicU64=AtomicU64::new(0);
+
+fn unique_tail()->String {
+    let ns=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    format!("{:x}-{ns:x}-{:x}",std::process::id(),NEXT_NAME.fetch_add(1,Ordering::Relaxed))
+}
+
+fn destination(path:&str)->Result<(String,Vec<Owned>),SaveError> {
+    let (drive,items)=local_summary_parts(path).ok_or(SaveError::Location)?;
+    // Fixed local drive only. Pin every ancestor, including the drive root,
+    // with an existing non-reparse handle that doesn't share writes/deletion.
+    if unsafe{GetDriveTypeW(utf16(drive).as_ptr())}!=3{return Err(SaveError::Location);}
+    let (_,folders)=items.split_last().ok_or(SaveError::Location)?;
+    let mut name=drive.to_owned();
+    let mut dirs=Vec::with_capacity(folders.len()+1);
+    dirs.push(Owned::open(&name,true).map_err(|_|SaveError::Location)?.0);
+    for folder in folders {
+        name.push_str(folder);
+        dirs.push(Owned::open(&name,true).map_err(|_|SaveError::Location)?.0);
+        name.push('\\');
+    }
+    Ok((name,dirs))
+}
+
+struct Staged { file:Owned, published:bool }
+impl Drop for Staged {
+    fn drop(&mut self){
+        if !self.published {
+            // Delete only the handle that this call created, never an old path.
+            let remove=1_i32;
+            unsafe{SetFileInformationByHandle(self.file.0,4,(&remove as *const i32).cast(),size_of::<i32>() as u32);}
+        }
+    }
+}
+
+pub(super) fn save_summary(path:&str,bytes:&[u8])->Result<(),SaveError> {
+    if bytes.is_empty() || bytes.len()>2048{return Err(SaveError::Unwritable);}
+    let (parent,_pins)=destination(path)?;
+    let scratch=utf16(&format!("{parent}.framepreset-summary-{}.tmp",unique_tail()));
+    let mut rename=NewName{replace:0,root:null_mut(),name_bytes:0,name:[0;2048]};
+    let path=path.encode_utf16().collect::<Vec<_>>();
+    rename.name[..path.len()].copy_from_slice(&path);
+    rename.name_bytes=(path.len()*2) as u32;
+    let used=offset_of!(NewName,name) as u32+rename.name_bytes;
+    unsafe {
+        // GENERIC_WRITE | DELETE, CREATE_NEW, no sharing, OPEN_REPARSE_POINT.
+        let h=CreateFileW(scratch.as_ptr(),0x4001_0000,0,null_mut(),1,0x0020_0080,null_mut());
+        if h.is_null() || h as isize == -1{return Err(SaveError::Unwritable);}
+        let mut stage=Staged{file:Owned(h),published:false};
+        let mut written=0u32;
+        // The small file is written and flushed before its final name appears.
+        if GetFileType(h)!=1 || WriteFile(h,bytes.as_ptr().cast(),bytes.len() as u32,&mut written,null_mut())==0
+            || written as usize!=bytes.len() || FlushFileBuffers(h)==0 {
+            return Err(SaveError::Unwritable);
+        }
+        // FileRenameInfo with ReplaceIfExists=FALSE. This operation, not a
+        // preflight exists check, refuses to overwrite a name created meanwhile.
+        if SetFileInformationByHandle(h,3,(&rename as *const NewName).cast(),used)==0 {
+            return Err(match io::Error::last_os_error().raw_os_error(){
+                Some(80|183)=>SaveError::Exists,_=>SaveError::Unwritable,
+            });
+        }
+        stage.published=true;
+    }
+    Ok(())
+}
+
+pub(super) const FIXTURE_CSV:&[u8]=include_bytes!("../../examples/synthetic-frames.csv");
+const INPUT:&str="Synthetic frames.csv";
+const OUTPUT:&str="Сводка FramePreset.txt";
+const EXISTING:&str="Existing summary.txt";
+const KEEP:&[u8]=b"Keep the existing summary exactly.\r\n";
+
+/// An isolated packaged-GUI fixture. The app supplies all data and never
+/// accepts a caller-selected test destination or uses its normal profile.
+pub(super) struct SummaryFixture { path:PathBuf, pins:Vec<Owned>, created:[bool;3], pub choice:u8 }
+impl SummaryFixture {
+    pub fn new()->Result<Self,SaveError>{
+        let path=std::env::temp_dir().join(format!("FramePreset-summary-test-{}",unique_tail()));
+        let probe=path.join(OUTPUT);
+        let probe=probe.to_str().ok_or(SaveError::Location)?;
+        let (_,parents)=destination(path.with_extension("txt").to_str().ok_or(SaveError::Location)?)?;
+        // Directory creation is exclusive. Never adopt an existing directory or
+        // access children if the newly created directory cannot then be pinned.
+        fs::create_dir(&path).map_err(|_|SaveError::Unwritable)?;
+        let (_,pins)=destination(probe)?;
+        drop(parents);
+        let mut fixture=Self{path,pins,created:[false;3],choice:0};
+        for (i,(name,bytes)) in [(INPUT,FIXTURE_CSV),(EXISTING,KEEP)].into_iter().enumerate(){
+            let mut file=fs::OpenOptions::new().create_new(true).write(true).open(fixture.path.join(name))
+                .map_err(|_|SaveError::Unwritable)?;
+            fixture.created[i]=true;
+            file.write_all(bytes).map_err(|_|SaveError::Unwritable)?;
+        }
+        Ok(fixture)
+    }
+    pub fn input(&self)->Option<String>{self.path.join(INPUT).to_str().map(str::to_owned)}
+    pub fn selected(&self)->Option<String>{
+        let name=match self.choice {1=>OUTPUT,2=>EXISTING,_=>return None};
+        self.path.join(name).to_str().map(str::to_owned)
+    }
+    pub fn note_export(&mut self){if self.choice==1 {self.created[2]=true;}}
+    pub fn check(&self,expected:Option<&str>)->bool{
+        let read=|name|fs::read(self.path.join(name)).ok();
+        let wanted=match expected {Some(report)=>read(OUTPUT).as_deref()==Some(report.as_bytes()),
+            None=>!self.path.join(OUTPUT).exists()};
+        wanted && read(INPUT).as_deref()==Some(FIXTURE_CSV) && read(EXISTING).as_deref()==Some(KEEP)
+            && fs::read_dir(&self.path).is_ok_and(|items| {
+                let allowed=[INPUT,EXISTING,OUTPUT];
+                let mut count=0usize;
+                for item in items{
+                    let Ok(item)=item else{return false;};
+                    if !item.file_name().to_str().is_some_and(|name|allowed.contains(&name)){return false;}
+                    count+=1;
+                }
+                count==if expected.is_some(){3}else{2}
+            })
+    }
+}
+impl Drop for SummaryFixture {
+    fn drop(&mut self){
+        // Only fixed fixture names in this newly created isolated directory.
+        for (name,created) in [INPUT,EXISTING,OUTPUT].into_iter().zip(self.created){
+            if created {let _=fs::remove_file(self.path.join(name));}
+        }
+        self.pins.clear();
+        let _=fs::remove_dir(&self.path);
+    }
 }
