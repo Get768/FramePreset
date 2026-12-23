@@ -1,0 +1,257 @@
+[CmdletBinding()]
+param([switch]$RequireForegroundAcceptance)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64' -or
+    $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $env:RUNNER_TEMP) {
+    throw 'Use the disposable standard GitHub-hosted Windows x64 runner, not a workstation.'
+}
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$output = Join-Path $repo 'dist\rust-windows-x64'
+if (Test-Path -LiteralPath $output) { throw 'Refusing to overwrite an existing artifact.' }
+if (-not (Test-Path -LiteralPath (Join-Path $repo 'LICENSE') -PathType Leaf)) { throw 'The verified FramePreset project LICENSE is required.' }
+
+function Invoke-Checked([string]$File, [string[]]$Arguments) {
+    & $File @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($File)) exited $LASTEXITCODE." }
+}
+function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, [int]$Seconds, [int[]]$Allowed = @(0)) {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $File; $start.WorkingDirectory = $Directory; $start.UseShellExecute = $false
+    foreach ($arg in $Arguments) { [void]$start.ArgumentList.Add($arg) }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if (-not $process.WaitForExit($Seconds * 1000)) {
+            try { $process.Kill($true) } catch { }
+            throw "$([IO.Path]::GetFileName($File)) timed out after $Seconds seconds."
+        }
+        if ($process.ExitCode -notin $Allowed) { throw "$([IO.Path]::GetFileName($File)) exited $($process.ExitCode)." }
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
+function Read-Sha([string]$File) { return (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Get-U16([byte[]]$Bytes, [long]$Offset) {
+    if ($Offset -lt 0 -or $Offset + 2 -gt $Bytes.Length) { throw 'Invalid PE offset.' }
+    return [BitConverter]::ToUInt16($Bytes, [int]$Offset)
+}
+function Get-U32([byte[]]$Bytes, [long]$Offset) {
+    if ($Offset -lt 0 -or $Offset + 4 -gt $Bytes.Length) { throw 'Invalid PE offset.' }
+    return [BitConverter]::ToUInt32($Bytes, [int]$Offset)
+}
+function Find-Raw([Collections.IDictionary[]]$Sections, [long]$Rva, [int]$Size, [int]$Length) {
+    foreach ($section in $Sections) {
+        $delta = $Rva - $section.vaddr; $offset = $section.raw + $delta
+        if ($delta -ge 0 -and $delta+$Size -le $section.size -and $offset -ge 0 -and $offset+$Size -le $Length) { return $offset }
+    }
+    throw 'Could not map PE import data to a file section.'
+}
+function Read-DesktopPE([string]$File, [switch]$Installer) {
+    $length = (Get-Item -LiteralPath $File).Length
+    if ($length -lt 1024 -or $length -gt 12000000) { throw 'PE size is outside preview bounds.' }
+    $bytes = [IO.File]::ReadAllBytes($File)
+    if ((Get-U16 $bytes 0) -ne 0x5a4d) { throw 'Missing MZ header.' }
+    $pe = [long](Get-U32 $bytes 0x3c); $opt = $pe+24
+    if ((Get-U32 $bytes $pe) -ne 0x4550) { throw 'Missing PE header.' }
+    $machine = Get-U16 $bytes ($pe+4); $count = Get-U16 $bytes ($pe+6)
+    $headerSize = Get-U16 $bytes ($pe+20); $magic = Get-U16 $bytes $opt
+    if ((Get-U16 $bytes ($opt+68)) -ne 2) { throw 'Expected a no-console Windows GUI PE.' }
+    $x64 = ($machine -eq 0x8664 -and $magic -eq 0x20b)
+    if ($Installer) {
+        if (-not ($x64 -or ($machine -eq 0x14c -and $magic -eq 0x10b))) { throw 'Unexpected installer PE architecture.' }
+        return
+    }
+    if (-not $x64 -or $count -lt 1 -or $count -gt 64 -or $headerSize -lt 128) { throw 'Unexpected x64 PE application layout.' }
+    $dirs = Get-U32 $bytes ($opt+108)
+    if ($dirs -lt 2 -or ($dirs -gt 13 -and ($headerSize -lt 224 -or (Get-U32 $bytes ($opt+216)) -ne 0))) {
+        throw 'Missing import records or unreviewed delay-loaded DLLs.'
+    }
+    $sections = @(for ($n=0; $n -lt $count; $n++) {
+        $s=$opt+$headerSize+40*$n
+        @{vaddr=[long](Get-U32 $bytes ($s+12)); size=[long](Get-U32 $bytes ($s+16)); raw=[long](Get-U32 $bytes ($s+20))}
+    })
+    $table = [long](Get-U32 $bytes ($opt+120)); $size = Get-U32 $bytes ($opt+124)
+    if ($table -eq 0 -or $size -lt 20) { throw 'Missing normal import table.' }
+    $allow = @('advapi32.dll','bcrypt.dll','bcryptprimitives.dll','comctl32.dll','crypt32.dll','dwmapi.dll','gdi32.dll',
+        'imm32.dll','kernel32.dll','kernelbase.dll','ntdll.dll','ole32.dll','oleaut32.dll','psapi.dll','rpcrt4.dll','sechost.dll',
+        'shell32.dll','shlwapi.dll','user32.dll','userenv.dll','uxtheme.dll','version.dll','winmm.dll','ws2_32.dll')
+    $terminated = $false
+    $imports = for ($n=0; $n -lt [Math]::Min(96,[Math]::Floor($size/20)); $n++) {
+        $entry = Find-Raw $sections ($table+20*$n) 20 $bytes.Length
+        $nameRva = Get-U32 $bytes ($entry+12)
+        if ($nameRva -eq 0) { $terminated=$true; break }
+        $start = Find-Raw $sections $nameRva 1 $bytes.Length
+        $end = [Array]::IndexOf($bytes,[byte]0,[int]$start,[int][Math]::Min(128,$bytes.Length-$start))
+        if ($end -lt 0) { throw 'Invalid PE DLL name.' }
+        $name = [Text.Encoding]::ASCII.GetString($bytes,[int]$start,[int]($end-$start)).ToLowerInvariant()
+        if ($name -notin $allow -and $name -notmatch '^api-ms-win-core-[a-z0-9-]+-l[0-9]+-[0-9]+-[0-9]+\.dll$') {
+            throw "Unexpected imported DLL: $name. Check runtime-dependency assumptions before publishing."
+        }
+        $name
+    }
+    if (-not $terminated -or @($imports).Count -lt 3 -or $imports -notcontains 'kernel32.dll' -or $imports -notcontains 'user32.dll') {
+        throw 'Incomplete Windows desktop import proof.'
+    }
+    return @($imports | Sort-Object -Unique)
+}
+function Test-Smoke([string]$App) {
+    $imports = @(Read-DesktopPE $App)
+    [void](Start-Bounded $App @('--self-test') $work 15)
+    [void](Start-Bounded $App @('--gui-smoke') $work 40)
+    $languages = @()
+    if ($RequireForegroundAcceptance) {
+        $languages = @('en-US','ru')
+        foreach ($language in $languages) {
+            [void](Start-Bounded $App @('--gui-smoke','--language',$language) $work 40)
+        }
+    }
+    return [ordered]@{status='passed'; nativeWindow=$true; nativeHud='system-only'; selfTestPassed=$true; dllImports=$imports; explicitLanguageSmokes=$languages}
+}
+
+$target = 'x86_64-pc-windows-msvc'; $pin = '1.85.1-' + $target
+$rustup = (Get-Command rustup.exe -CommandType Application).Source
+$pwsh = (Get-Process -Id $PID).Path
+$work = Join-Path $env:RUNNER_TEMP ('FramePreset Rust build ' + [Guid]::NewGuid().ToString('N'))
+$staging = Join-Path $work 'FramePreset Rust Preview'; $deliverables = Join-Path $work 'deliverables'
+$install = Join-Path $work 'Installed FramePreset Rust Preview'; $profile = Join-Path $work 'Isolated LocalAppData'
+$innoHome = Join-Path $work 'Inno compiler'; $innoPackage = Join-Path $work 'innosetup-6.7.4.exe'
+foreach ($path in @($staging,$deliverables,$profile)) { [void][IO.Directory]::CreateDirectory($path) }
+$appId = '{1EEF16F5-A058-4A81-8315-7B7B31E57010}_is1'
+$registry = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') |
+    ForEach-Object { Join-Path $_ $appId }
+function Test-Registered { return @($registry | Where-Object { Test-Path -LiteralPath $_ }).Count -gt 0 }
+if (Test-Registered) { throw 'Preview is already installed on this runner.' }
+$envNames = @('PATH','LOCALAPPDATA','RUSTUP_HOME','CARGO_HOME','CARGO_TARGET_DIR','CARGO_NET_OFFLINE','RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS',
+    'RUSTUP_DIST_SERVER','RUSTUP_UPDATE_ROOT')
+$original = @{}; foreach ($key in $envNames) { $original[$key] = [Environment]::GetEnvironmentVariable($key) }
+$uninstalled = $false
+Push-Location -LiteralPath $repo
+try {
+    $env:RUSTUP_HOME = Join-Path $work 'rustup'; $env:CARGO_HOME = Join-Path $work 'cargo'
+    $env:CARGO_TARGET_DIR = Join-Path $work 'cargo output'
+    $env:RUSTUP_DIST_SERVER = 'https://static.rust-lang.org'; $env:RUSTUP_UPDATE_ROOT = 'https://static.rust-lang.org/rustup'
+    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+    Invoke-Checked $rustup @('toolchain','install',$pin,'--profile','minimal','--no-self-update')
+    $ver = (Invoke-Checked $rustup @('run',$pin,'rustc','--version','--verbose')) -join "`n"
+    if ($ver -notmatch '(?m)^release: 1\.85\.1$' -or $ver -notmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw 'Rust pin was not satisfied.' }
+    $lock = Join-Path $repo 'Cargo.lock'; $lockHash = Read-Sha $lock
+    $metadata = (Invoke-Checked $rustup @('run',$pin,'cargo','metadata','--format-version','1','--no-deps','--frozen')) | ConvertFrom-Json
+    if (@($metadata.packages).Count -ne 1 -or $metadata.packages[0].name -ne 'framepreset-rust' -or
+        @($metadata.packages[0].dependencies).Count -ne 0 -or
+        @($metadata.packages[0].targets | Where-Object { $_.name -eq 'FramePreset' -and $_.kind -contains 'bin' }).Count -ne 1) {
+        throw 'The reviewed crate must be single and dependency-free.'
+    }
+    $version = $metadata.packages[0].version
+    if ($version -notmatch '^\d{1,2}\.\d{1,2}\.\d{1,3}$') { throw 'Expected a three-part numeric version.' }
+    Invoke-Checked $rustup @('run',$pin,'cargo','fetch','--locked','--target',$target)
+    $env:CARGO_NET_OFFLINE = 'true'
+    Invoke-Checked $rustup @('run',$pin,'cargo','test','--target',$target,'--locked','--offline','--jobs','2')
+    Invoke-Checked $rustup @('run',$pin,'cargo','build','--release','--target',$target,'--locked','--offline','--jobs','2')
+    if ((Read-Sha $lock) -ne $lockHash) { throw 'Cargo.lock unexpectedly changed.' }
+    $app = Join-Path $staging 'FramePreset.exe'
+    Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "$target\release\FramePreset.exe") -Destination $app
+    $exeSize = (Get-Item -LiteralPath $app).Length; $exeHash = Read-Sha $app
+    if ($exeSize -gt 5000000) { throw 'Standalone application exceeds the preview size cap.' }
+    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $staging 'LICENSE.txt')
+    $notices = Join-Path $staging 'Third-party notices'; [void][IO.Directory]::CreateDirectory($notices)
+    $noticePins = [ordered]@{
+        'Inno-Setup-6.7.4-license.txt'='2e5346868c2a18434489824e11d65c3031620f792fefc415d05f19cd441abf5c'
+        'Rust-1.85.1-LICENSE-MIT.txt'='23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3'
+        'Rust-1.85.1-LICENSE-APACHE.txt'='62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a'
+        'Rust-1.85.1-COPYRIGHT.txt'='252b04f034f7383e09401dc700c8b933e3e38818eaa8b2f09dd247542be92292'
+    }
+    foreach ($name in $noticePins.Keys) {
+        $file = Join-Path (Join-Path $PSScriptRoot 'notices') $name
+        if ((Read-Sha $file) -ne $noticePins[$name]) { throw "Changed notice: $name" }
+        Copy-Item -LiteralPath $file -Destination $notices
+    }
+    $payload = @('FramePreset.exe','LICENSE.txt') + @($noticePins.Keys | ForEach-Object { "Third-party notices\$_" })
+    function Test-Payload([string]$Root) {
+        foreach ($name in $payload) {
+            if ((Read-Sha (Join-Path $Root $name)) -ne (Read-Sha (Join-Path $staging $name))) { throw "Changed payload: $name" }
+        }
+        $binaries = @(Get-ChildItem -LiteralPath $Root -File -Recurse |
+            Where-Object { $_.Extension -in @('.dll','.pyd','.exe') -and $_.Name -notmatch '^unins[0-9]{3}\.exe$' })
+        if ($binaries.Count -ne 1 -or $binaries[0].FullName -ne (Join-Path $Root 'FramePreset.exe')) { throw 'Only one app executable and no separate runtime are allowed.' }
+    }
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    $innoUrl = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+    Invoke-Checked $curl @('--proto','=https','--proto-redir','=https','--location','--max-redirs','5','--silent','--show-error',
+        '--fail','--connect-timeout','10','--max-time','90','--max-filesize','12000000','--output',$innoPackage,$innoUrl)
+    if ((Read-Sha $innoPackage) -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno Setup hash does not match the official release.' }
+    [void](Start-Bounded $innoPackage @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/NOICONS',"/DIR=$innoHome") $work 90)
+    [void](Start-Bounded (Join-Path $innoHome 'ISCC.exe') @('/Qp',"/DAppBuildVersion=$version","/DAppPayload=$staging",
+        "/DInstallerOutput=$deliverables",(Join-Path $PSScriptRoot 'FramePresetRustPreview.iss')) $work 120)
+    $stem = "FramePreset-$version-RustPreview-Windows-x64"
+    $setup = Join-Path $deliverables "$stem-Setup.exe"; Read-DesktopPE $setup -Installer
+    $portable = Join-Path $deliverables "$stem-Portable.zip"
+    Compress-Archive -LiteralPath $staging -DestinationPath $portable -CompressionLevel Optimal
+    $extract = Join-Path $work 'Portable checkout'; Expand-Archive -LiteralPath $portable -DestinationPath $extract
+    $portableRoot = Join-Path $extract ([IO.Path]::GetFileName($staging)); Test-Payload $portableRoot
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"; $env:LOCALAPPDATA = $profile
+    $canaries = [ordered]@{}
+    foreach ($folder in @('FramePreset','FramePreset Rust Preview')) {
+        $file = Join-Path $profile (Join-Path $folder 'config-history\retain-on-uninstall.txt')
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
+        Set-Content -LiteralPath $file -Value "Keep $folder data" -Encoding utf8 -NoNewline
+        $canaries[$file] = Read-Sha $file
+    }
+    $portableApp = Join-Path $portableRoot 'FramePreset.exe'; $portableProof = Test-Smoke $portableApp
+    $focus = [ordered]@{status='not-requested'; reason='The selected crate version has no reviewed foreground test hook.'}
+    if ($RequireForegroundAcceptance) {
+        $focusFile = Join-Path $work 'foreground-acceptance.json'
+        $rc = Start-Bounded $pwsh @('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'foreground-acceptance.ps1'),
+            '-App',$portableApp,'-Report',$focusFile) $work 60 @(0,77)
+        $focus = Get-Content -LiteralPath $focusFile -Raw | ConvertFrom-Json
+        if ($rc -eq 77) {
+            if ($focus.status -ne 'skipped' -or -not $focus.reason) { throw 'Invalid foreground acceptance skip receipt.' }
+            Write-Warning $focus.reason
+        } elseif ($focus.status -ne 'passed' -or -not $focus.productionHudVerifiedByAppExit -or
+            @($focus.observedSyntheticPids | Select-Object -Unique).Count -ne 2) { throw 'Incomplete two-window foreground proof.' }
+    }
+    $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    if (-not $programs) { throw 'The current-user Programs folder is unavailable.' }
+    $shortcut = Join-Path $programs 'FramePreset Rust Preview.lnk'
+    if (Test-Path -LiteralPath $shortcut) { throw 'A preview shortcut is already present.' }
+    [void](Start-Bounded $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$install","/LOG=$(Join-Path $work 'install.log')") $work 90)
+    Test-Payload $install
+    $installedApp = Join-Path $install 'FramePreset.exe'; $installedProof = Test-Smoke $installedApp
+    if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf) -or -not (Test-Registered)) { throw 'Missing current-user shortcut or uninstall registration.' }
+    $shell = New-Object -ComObject WScript.Shell
+    if ($shell.CreateShortcut($shortcut).TargetPath -ne $installedApp) { throw 'The installed shortcut has an unexpected target.' }
+    $remove = @(Get-ChildItem -LiteralPath $install -File -Filter 'unins*.exe')
+    if ($remove.Count -ne 1) { throw 'Expected a single Inno uninstaller.' }
+    [void](Start-Bounded $remove[0].FullName @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$(Join-Path $work 'uninstall.log')") $work 60)
+    $uninstalled = $true
+    if ((Test-Path -LiteralPath $installedApp) -or (Test-Path -LiteralPath $shortcut) -or (Test-Registered)) { throw 'Uninstall left the app, shortcut, or registration behind.' }
+    foreach ($file in $canaries.Keys) { if ((Read-Sha $file) -ne $canaries[$file]) { throw 'Uninstall modified protected data.' } }
+    foreach ($file in @($setup,$portable)) { if ((Get-Item -LiteralPath $file).Length -gt 12000000) { throw 'Preview artifact exceeds the per-file size cap.' } }
+    $receipt = [ordered]@{
+        program='FramePreset Rust Preview'; version=$version; platform='Windows x64'; nativeHost=[Environment]::OSVersion.VersionString
+        sourceCommit=[string]$env:GITHUB_SHA; runnerImage=[string]$env:ImageVersion; signed=$false; rustToolchain=$pin
+        cargoLockSha256=$lockHash; cargoDependencyCount=0; offlineLockedWindowsTests='passed'; staticCrtRequested=$true
+        appExeSha256=$exeHash; appExeBytes=$exeSize; thirdPartyExecutablePresentMonIncluded=$false; installer='Inno Setup 6.7.4'
+        portable=$portableProof; installed=$installedProof; perUserRegistrationAndShortcut=$true
+        uninstallRemovedApplication=$true; baselineAndPreviewAppDataCanariesPreserved=$true
+        nativeForegroundTargetSwitching=$focus; liveCaptureTested=$false; realGameFilesTested=$false
+        baselinePerformanceComparison='not-run-by-this-build'; noClaimOfFeatureParity=$true
+    }
+    $receiptPath = Join-Path $deliverables 'build-receipt.json'; $sums = Join-Path $deliverables 'SHA256SUMS.txt'
+    $receipt | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $receiptPath -Encoding utf8
+    $lines = foreach ($file in @($setup,$portable,$receiptPath)) { "$(Read-Sha $file)  $([IO.Path]::GetFileName($file))" }
+    $lines | Set-Content -LiteralPath $sums -Encoding ascii
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $output))
+    [void](New-Item -Path $output -ItemType Directory -ErrorAction Stop)
+    Copy-Item -LiteralPath @($setup,$portable,$receiptPath,$sums) -Destination $output
+    $lines
+} finally {
+    foreach ($key in $envNames) { [Environment]::SetEnvironmentVariable($key, $original[$key]) }
+    Pop-Location
+    foreach ($dir in @($install,$innoHome)) {
+        if (($dir -eq $install -and $uninstalled) -or -not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $left = @(Get-ChildItem -LiteralPath $dir -File -Filter 'unins*.exe')
+        try {
+            if ($left.Count -eq 1) { [void](Start-Bounded $left[0].FullName @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') $work 30) }
+        } catch { Write-Warning 'Cleanup failed on the disposable runner.' }
+    }
+}

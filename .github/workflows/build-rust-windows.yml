@@ -1,0 +1,50 @@
+name: Build FramePreset Rust preview for Windows
+on:
+  push:
+    branches: [rust-preview]
+    paths:
+      - '.github/workflows/build-rust-windows.yml'
+      - '.gitattributes'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'LICENSE'
+      - 'src/**'
+      - 'tools/windows/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-rust-windows-preview
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-preview'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - name: Check out the selected reviewed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build and verify Windows x64 preview packages
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Unexpected source commit.' }
+          ./tools/windows/build-native-rust.ps1 -RequireForegroundAcceptance
+      - name: Upload the tested preview packages and receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FramePreset-RustPreview-Windows-x64
+          path: |
+            dist/rust-windows-x64/FramePreset-*-RustPreview-Windows-x64-Setup.exe
+            dist/rust-windows-x64/FramePreset-*-RustPreview-Windows-x64-Portable.zip
+            dist/rust-windows-x64/build-receipt.json
+            dist/rust-windows-x64/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

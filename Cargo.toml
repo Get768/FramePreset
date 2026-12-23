@@ -1,0 +1,18 @@
+[package]
+name = "framepreset-rust"
+version = "0.1.1"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "Native FramePreset rewrite preview"
+
+[[bin]]
+name = "FramePreset"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="930" viewBox="0 0 1280 930" role="img" aria-labelledby="name description">
+ <title id="name">FramePreset — Emberline</title>
+ <desc id="description">Оригинальный макет графитового интерфейса FramePreset и раскадровка запуска длительностью 400 мс. Числа приведены для иллюстрации.</desc>
+ <defs>
+   <g id="mark" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="#989DB0" d="M6 11V5h9m3 8v6H9"/><path stroke="#EFA77F" d="M5 15h4l3-6 3 4h4"/></g>
+   <g id="grid" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="13" y="3" width="7" height="4" rx="1"/><rect x="13" y="10" width="7" height="10" rx="1"/><rect x="3" y="13" width="7" height="7" rx="1"/></g>
+   <g id="hud" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4H4v4m12-4h3v4m0 7v4h-3M4 15v4h3m0-7h4l2-4 3 4h1"/></g>
+   <g id="chip" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5" y="5" width="13" height="13" rx="2"/><rect x="9" y="9" width="5" height="5" rx=".7"/><path d="M8 3v2m3-2v2m3-2v2m-6 13v2m3-2v2m3-2v2M3 8h2m-2 3h2m-2 3h2m13-6h2m-2 3h2m-2 3h2"/></g>
+   <g id="ram" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h17v9H3zM6 16v2m4-2v2m4-2v2m4-2v2M6 10v3m5-3v3m5-3v3"/></g>
+   <g id="fps" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><path d="M3 17h17M5 13l4-4 4 2 5-6"/></g>
+   <clipPath id="window"><rect x="44" y="105" width="1192" height="604" rx="13"/></clipPath>
+ </defs>
+<rect x="0" y="0" width="1280" height="930" fill="#0C0D11"/>
+<text x="44" y="34" fill="#EFA77F" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">FRAMEPRESET / РУСТ-РЕДАКЦИЯ</text>
+<text x="43" y="76" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="36" font-weight="680" >Emberline</text>
+<text x="1235" y="55" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="600" text-anchor="end" letter-spacing="1.35">ДИЗАЙН-КОНЦЕПТ   /   01</text>
+<text x="1235" y="77" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="400" text-anchor="end">Не скриншот программы · данные для примера</text>
+<g clip-path="url(#window)">
+<rect x="44" y="105" width="1192" height="604" fill="#15161B"/>
+<rect x="44" y="105" width="1192" height="34" fill="#181A20"/>
+<path d="M44 139H1236V139" fill="none" stroke="#31343E"/>
+<use href="#mark" x="58" y="112" color="#989DB0" transform="translate(21 39) scale(.67)"/>
+<text x="83" y="126" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="500" >FramePreset</text>
+<path d="M1110 122h11m30-5h10v10h-10zm42 0 10 10m0-10-10 10" fill="none" stroke="#B6BAC8" stroke-width="1.2"/>
+<rect x="44" y="139" width="208" height="570" fill="#101116"/>
+<path d="M252 139H252V709" fill="none" stroke="#31343E"/>
+<rect x="61" y="159" width="38" height="38" fill="#1E2027" rx="10" stroke="#31343E"/>
+<use href="#mark" x="68" y="166" color="#B6BAC8" />
+<text x="109" y="176" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="15" font-weight="680" >FramePreset</text>
+<text x="109" y="194" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="11" font-weight="400" >Мониторинг ПК</text>
+<text x="62" y="234" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">РАБОЧАЯ ОБЛАСТЬ</text>
+<rect x="57" y="247" width="182" height="43" fill="#352624" rx="8"/>
+<rect x="57" y="256" width="3" height="25" fill="#EFA77F" rx="1.5"/>
+<use href="#grid" x="70" y="257" color="#EFA77F" />
+<text x="103" y="273" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="14" font-weight="680" >Обзор</text>
+<use href="#hud" x="70" y="306" color="#B6BAC8" />
+<text x="103" y="321" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="14" font-weight="550" >HUD</text>
+<path d="M61 646H234V646" fill="none" stroke="#31343E"/>
+<circle cx="70" cy="671" r="3" fill="#989DB0"/>
+<text x="83" y="675" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="500" >HUD выключен</text>
+<text x="278" y="173" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">РАБОЧАЯ ОБЛАСТЬ / 01</text>
+<text x="278" y="197" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="24" font-weight="675" >Обзор</text>
+<rect x="1049" y="163" width="160" height="26" fill="#181A20" rx="13" stroke="#31343E"/><circle cx="1062" cy="176" r="2.5" fill="#B6BAC8"/><text x="1071" y="180" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="11" font-weight="550" >Локальные данные</text>
+<path d="M252 205H1236V205" fill="none" stroke="#31343E"/>
+<rect x="278" y="229" width="642" height="174" fill="#1E2027" rx="12" stroke="#31343E"/>
+<rect x="936" y="229" width="274" height="374" fill="#1E2027" rx="12" stroke="#31343E"/>
+<text x="302" y="257" fill="#EFA77F" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">ЭКРАННЫЙ ОВЕРЛЕЙ</text>
+<text x="302" y="295" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="24" font-weight="670" >Мониторинг поверх игры</text>
+<text x="302" y="319" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="13" font-weight="400" >CPU и память на экране. FPS — когда доступны кадры.</text>
+<rect x="302" y="341" width="179" height="40" fill="#EFA77F" rx="8"/>
+<path d="M319 352v18l13-9Z" fill="none" stroke="#201411" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="341" y="366" fill="#201411" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="13" font-weight="700" >Включить HUD</text>
+<g opacity=".55" fill="none" stroke="#636173" stroke-width="1"><rect x="821" y="262" width="66" height="66" rx="11"/><rect x="831" y="272" width="46" height="46" rx="7"/><path d="M837 296h10l4-9 5 19 5-13h10"/></g>
+<rect x="278" y="419" width="642" height="184" fill="#1E2027" rx="12" stroke="#31343E"/>
+<text x="302" y="448" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">ТЕЛЕМЕТРИЯ</text>
+<text x="302" y="471" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="17" font-weight="650" >Система сейчас</text>
+<rect x="302" y="486" width="190" height="96" fill="#181A20" rx="8" stroke="#31343E"/>
+<use href="#chip" x="315" y="498" color="#989DB0" />
+<text x="344" y="514" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="500" >Процессор</text>
+<text x="315" y="553" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="27" font-weight="630" >24</text>
+<text x="359" y="552" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="11" font-weight="400" >%</text>
+<rect x="315" y="567" width="164" height="2" fill="#31343E" rx="1"/>
+<rect x="315" y="567" width="39.36" height="2" fill="#EFA77F" rx="1"/>
+<rect x="503" y="486" width="190" height="96" fill="#181A20" rx="8" stroke="#31343E"/>
+<use href="#ram" x="516" y="498" color="#989DB0" />
+<text x="545" y="514" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="500" >Память</text>
+<text x="516" y="553" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="27" font-weight="630" >7,6</text>
+<text x="576" y="552" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="11" font-weight="400" >ГБ</text>
+<rect x="516" y="567" width="164" height="2" fill="#31343E" rx="1"/>
+<rect x="516" y="567" width="78.72" height="2" fill="#B6BAC8" rx="1"/>
+<rect x="704" y="486" width="190" height="96" fill="#181A20" rx="8" stroke="#31343E"/>
+<use href="#fps" x="717" y="498" color="#989DB0" />
+<text x="746" y="514" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="500" >Частота кадров</text>
+<text x="717" y="553" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="27" font-weight="630" >—</text>
+<text x="758" y="552" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="11" font-weight="400" >нет данных</text>
+<rect x="717" y="567" width="164" height="2" fill="#31343E" rx="1"/>
+<text x="960" y="257" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">КОНТЕКСТ</text>
+<text x="960" y="285" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="18" font-weight="650" >Источник</text>
+<rect x="960" y="303" width="172" height="26" fill="#181A20" rx="13" stroke="#31343E"/><text x="972" y="320" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="11" font-weight="550" >Активное приложение</text>
+<path d="M960 350H1186V350" fill="none" stroke="#31343E"/>
+<text x="960" y="377" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">РЕЖИМ</text>
+<text x="960" y="405" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="14" font-weight="605" >Системные показатели</text>
+<text x="960" y="429" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="400" >Нет данных о кадрах</text>
+<path d="M960 453H1186V453" fill="none" stroke="#31343E"/>
+<text x="960" y="479" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">ВЕРХНИЙ СЛОЙ</text>
+<circle cx="964" cy="507" r="3" fill="#989DB0"/>
+<text x="979" y="511" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="14" font-weight="575" >HUD выключен</text>
+<text x="960" y="548" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="400" >Источник и статус меняются</text>
+<text x="960" y="568" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="12" font-weight="400" >без перезапуска.</text>
+<text x="278" y="666" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="11" font-weight="400" >FramePreset  ·  Локальный мониторинг</text>
+</g>
+<rect x="44" y="105" width="1192" height="604" fill="none" rx="13" stroke="#7A8093"/>
+<text x="44" y="756" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">ДВИЖЕНИЕ</text>
+<text x="44" y="785" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="22" font-weight="650" >Импульс в шапке, а не заставка</text>
+<text x="1236" y="782" fill="#B6BAC8" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="13" font-weight="500" text-anchor="end">400 мс максимум   /   статично при отключённых анимациях</text>
+<rect x="44" y="803" width="283" height="88" fill="#15161B" rx="10" stroke="#31343E"/>
+<rect x="60" y="827" width="43" height="43" fill="#1E2027" rx="9"/>
+<use href="#mark" x="70" y="836" color="#B6BAC8" />
+<path d="M110 846H158V846" fill="none" stroke="#393742"/>
+<path d="M110 846h17" stroke="#EFA77F" stroke-width="2" opacity="0" stroke-linecap="round"/>
+<text x="174" y="836" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">0 МС</text>
+<text x="174" y="857" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="13" font-weight="550" >Окно доступно</text>
+<rect x="347" y="803" width="283" height="88" fill="#15161B" rx="10" stroke="#31343E"/>
+<rect x="363" y="827" width="43" height="43" fill="#1E2027" rx="9"/>
+<use href="#mark" x="373" y="836" color="#B6BAC8" />
+<path d="M413 846H461V846" fill="none" stroke="#393742"/>
+<path d="M427 846h17" stroke="#EFA77F" stroke-width="2" opacity="1" stroke-linecap="round"/>
+<text x="477" y="836" fill="#EFA77F" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">120 МС</text>
+<text x="477" y="857" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="13" font-weight="550" >Пик акцента</text>
+<rect x="650" y="803" width="283" height="88" fill="#15161B" rx="10" stroke="#31343E"/>
+<rect x="666" y="827" width="43" height="43" fill="#1E2027" rx="9"/>
+<use href="#mark" x="676" y="836" color="#B6BAC8" />
+<path d="M716 846H764V846" fill="none" stroke="#393742"/>
+<path d="M754 846h10" stroke="#EFA77F" stroke-width="2" opacity="0.4" stroke-linecap="round"/>
+<text x="780" y="836" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">280 МС</text>
+<text x="780" y="857" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="13" font-weight="550" >Затухание</text>
+<rect x="953" y="803" width="283" height="88" fill="#15161B" rx="10" stroke="#31343E"/>
+<rect x="969" y="827" width="43" height="43" fill="#1E2027" rx="9"/>
+<use href="#mark" x="979" y="836" color="#B6BAC8" />
+<path d="M1019 846H1067V846" fill="none" stroke="#393742"/>
+<path d="M1019 846h17" stroke="#EFA77F" stroke-width="2" opacity="0" stroke-linecap="round"/>
+<text x="1083" y="836" fill="#989DB0" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="10" font-weight="650" letter-spacing="1.3">400 МС</text>
+<text x="1083" y="857" fill="#F1F2F7" font-family="Segoe UI, DejaVu Sans, sans-serif" font-size="13" font-weight="550" >Обычный режим</text>
+</svg>
+
