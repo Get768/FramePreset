@@ -17,7 +17,7 @@ $baselineUrl='https://github.com/Get768/FramePreset/releases/download/v0.9.3/Fra
 $baselineZipSha='82de04b94a5041ffa21b349eaeddfd5ee3b1b596d7a3f4216d293088a72720b0'
 $baselineExeSha='3ea8f33193574bab14b8b9f0d995cf495de9e1382ffb19745fbf7060290bab2e'
 $compareSha='ed7788baaf3c5567122fbe88f7e91c4970be439a9609aeaefac26b286d2ac68c'
-$receipt=[ordered]@{
+$diagnostic='BUILD_INPUT'; $receipt=[ordered]@{
     status='unavailable'; phase='verify-build'; mode='Dashboard'; testedHud=$false; testedLiveGamePerformance=$false
     runnerImage=[string]$env:ImageVersion; sourceCommit=[string]$env:GITHUB_SHA
     baselineRelease='v0.9.3'; baselinePortableSha256=$baselineZipSha; baselineAppSha256=$baselineExeSha
@@ -28,6 +28,38 @@ function Get-Median([double[]]$Values) {
     $sorted=@($Values | Sort-Object); $index=[int][Math]::Floor($sorted.Count/2)
     if ($sorted.Count % 2 -eq 1) { return [double]$sorted[$index] }
     return ($sorted[$index-1]+$sorted[$index])/2.0
+}
+# Only retain schema-owned IDs and numeric counters; never copy arbitrary collector JSON to a public artifact.
+function Get-RawMetric($Value) {
+    if (($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) -and
+        [double]::IsFinite([double]$Value) -and [Math]::Abs([double]$Value) -le 1099511627776) { return $Value }
+    if ($null -eq $Value) { return $null }
+    throw 'Unsafe raw metric field.'
+}
+function Get-SafeDashboardRaw($Raw,[string]$BaselineSha,[string]$PreviewSha) {
+    if ($Raw.mode -cne 'Dashboard' -or $Raw.repeats -ne 3 -or @($Raw.runs).Count -ne 6 -or
+        $Raw.baseline_sha256 -ne $BaselineSha -or $Raw.rust_sha256 -ne $PreviewSha) { throw 'Unexpected dashboard identity.' }
+    $seen=@{}; $runs=@(foreach ($run in $Raw.runs) {
+        if ($run.app -cnotin @('python','rust') -or $run.mode -cne 'Dashboard' -or
+            (Get-RawMetric $run.repetition) -notin @(1,2,3) -or @($run.samples).Count -gt 6) { throw 'Unexpected dashboard repetition identity.' }
+        $id="$($run.app)-$($run.repetition)"
+        if ($seen.ContainsKey($id)) { throw 'Duplicate dashboard repetition.' }; $seen[$id]=$true
+        $samples=@(foreach ($sample in $run.samples) {
+            [ordered]@{
+                elapsed_ms=Get-RawMetric $sample.elapsed_ms
+                private_working_set_bytes=Get-RawMetric $sample.private_working_set_bytes
+                private_bytes=Get-RawMetric $sample.private_bytes
+            }
+        })
+        [ordered]@{
+            app=$run.app; mode='Dashboard'; repetition=[int]$run.repetition
+            launch_to_visible_idle_ms=Get-RawMetric $run.launch_to_visible_idle_ms
+            steady_wall_ms=Get-RawMetric $run.steady_wall_ms
+            steady_process_cpu_ms=Get-RawMetric $run.steady_process_cpu_ms
+            samples=$samples
+        }
+    })
+    return [ordered]@{mode='Dashboard'; repeats=3; baseline_sha256=$BaselineSha; rust_sha256=$PreviewSha; runs=$runs}
 }
 function Invoke-Compare([string]$Baseline,[string]$Preview,[string]$Output) {
     # Windows PowerShell provides the lead script's stock Windows UI Automation assemblies.
@@ -49,9 +81,10 @@ function Invoke-Compare([string]$Baseline,[string]$Preview,[string]$Output) {
     try {
         if (-not $process.WaitForExit(360000)) {
             try { $process.Kill($true); [void]$process.WaitForExit(3000) } catch { }
-            throw 'The dashboard comparison timed out.'
+            return 'COLLECTOR_TIMEOUT'
         }
-        if ($process.ExitCode -ne 0) { throw "The dashboard comparison exited $($process.ExitCode)." }
+        if ($process.ExitCode -ne 0) { return 'COLLECTOR_NONZERO' }
+        return 'COLLECTOR_OK'
     } finally { $process.Dispose() }
 }
 try {
@@ -68,7 +101,7 @@ try {
     $receipt.previewVersion=$version; $receipt.previewPortableSha256=Read-Sha $rustZip
     $receipt.previewAppSha256=$build.appExeSha256; $receipt.previewPortableBytes=(Get-Item -LiteralPath $rustZip).Length
 
-    $receipt.phase='verify-baseline'
+    $receipt.phase='verify-baseline'; $diagnostic='BASELINE_INPUT'
     $baselineZip=Join-Path $work 'Baseline portable.zip'
     $curl=Join-Path $env:SystemRoot 'System32\curl.exe'
     & $curl '--proto' '=https' '--proto-redir' '=https' '--location' '--max-redirs' '5' '--silent' '--show-error' '--fail' `
@@ -85,43 +118,57 @@ try {
     foreach ($dir in @($baselineRoot,$previewRoot)) {
         if (Get-ChildItem -LiteralPath $dir -File -Recurse -Filter 'PresentMon*.exe') { throw 'This dashboard comparison uses only no-provider builds.' }
     }
-    $receipt.phase='measure-dashboard'
+    $receipt.phase='measure-dashboard'; $diagnostic='COLLECTOR_START'
     $rawPath=Join-Path $work 'raw-dashboard.json'
-    Invoke-Compare $baseline $preview $rawPath
+    $collectorCode=Invoke-Compare $baseline $preview $rawPath
+    $receipt.collectorStatus=$collectorCode
+    $diagnostic=if ($collectorCode -eq 'COLLECTOR_OK') { 'RAW_MISSING' } else { $collectorCode }
+    if (-not (Test-Path -LiteralPath $rawPath -PathType Leaf)) { throw 'Missing producer receipt.' }
+    $diagnostic='RAW_SIZE'
     if ((Get-Item -LiteralPath $rawPath).Length -gt 100000) { throw 'Oversized dashboard receipt.' }
-    $raw=Get-Content -LiteralPath $rawPath -Raw | ConvertFrom-Json
-    if ($raw.mode -ne 'Dashboard' -or $raw.repeats -ne 3 -or @($raw.runs).Count -ne 6 -or
-        $raw.baseline_sha256 -ne $baselineExeSha -or $raw.rust_sha256 -ne $build.appExeSha256) { throw 'Unexpected dashboard receipt.' }
+    $diagnostic='RAW_PARSE'; $raw=Get-Content -LiteralPath $rawPath -Raw | ConvertFrom-Json
+    $diagnostic='RAW_ID_OR_SCHEMA'; $safeRaw=Get-SafeDashboardRaw $raw $baselineExeSha $build.appExeSha256
+    $diagnostic='RAW_SAVE'; $rawOut=Join-Path $out 'raw-dashboard.json'
+    $safeRaw | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $rawOut -Encoding utf8
+    $receipt.rawRetained=$true; $receipt.rawReceiptSha256=Read-Sha $rawOut; $receipt.protocolSha256=$compareSha
+    if ($collectorCode -ne 'COLLECTOR_OK') { $diagnostic=$collectorCode; throw 'Collector did not complete successfully.' }
     $receipt.metrics=[ordered]@{}
     foreach ($series in @('python','rust')) {
-        $runs=@($raw.runs | Where-Object app -eq $series)
-        $ids=($runs.repetition | Sort-Object) -join ','
-        if ($ids -ne '1,2,3') { throw 'Incomplete matched dashboard samples.' }
+        $runs=@($safeRaw.runs | Where-Object { $_.app -ceq $series })
+        if (($runs.repetition | Sort-Object) -join ',' -ne '1,2,3') { $diagnostic='SUMMARY_REPETITIONS'; throw 'Incomplete matched samples.' }
         foreach ($run in $runs) {
-            if ($run.mode -ne 'Dashboard' -or @($run.samples).Count -ne 6 -or $run.steady_wall_ms -lt 28000 -or
-                $run.steady_process_cpu_ms -lt 0 -or $run.launch_to_visible_idle_ms -le 0 -or
-                @($run.samples | Where-Object { $_.private_working_set_bytes -le 0 -or $_.private_bytes -le 0 }).Count -gt 0) {
-                throw 'Missing or invalid data in a dashboard repetition.'
+            $receipt.runCheck="$series-$($run.repetition)"
+            if (@($run.samples).Count -ne 6) { $diagnostic='SUMMARY_SAMPLE_COUNT'; throw 'Incomplete memory samples.' }
+            if ($null -eq $run.steady_wall_ms -or $run.steady_wall_ms -lt 28000 -or $null -eq $run.steady_process_cpu_ms -or
+                $run.steady_process_cpu_ms -lt 0 -or $null -eq $run.launch_to_visible_idle_ms -or $run.launch_to_visible_idle_ms -le 0) {
+                $diagnostic='SUMMARY_TIME'; throw 'Invalid measurement duration.'
+            }
+            if (@($run.samples | Where-Object { $null -eq $_.private_working_set_bytes -or $_.private_working_set_bytes -le 0 }).Count -gt 0) {
+                $diagnostic='SUMMARY_WORKING_SET'; throw 'Unavailable private working-set sample.'
+            }
+            if (@($run.samples | Where-Object { $null -eq $_.private_bytes -or $_.private_bytes -le 0 }).Count -gt 0) {
+                $diagnostic='SUMMARY_PRIVATE_COMMIT'; throw 'Unavailable private-commit sample.'
             }
         }
+        $diagnostic='SUMMARY_AGGREGATION'
         $receipt.metrics[$series]=[ordered]@{
-            launchToVisibleMessageIdleMedianMs=Get-Median $runs.launch_to_visible_idle_ms
-            privateWorkingSetMedianBytes=Get-Median @($runs | ForEach-Object { Get-Median $_.samples.private_working_set_bytes })
-            privateCommitMedianBytes=Get-Median @($runs | ForEach-Object { Get-Median $_.samples.private_bytes })
+            launchToVisibleMessageIdleMedianMs=Get-Median @($runs | ForEach-Object { $_.launch_to_visible_idle_ms })
+            privateWorkingSetMedianBytes=Get-Median @($runs | ForEach-Object { Get-Median @($_.samples | ForEach-Object { $_.private_working_set_bytes }) })
+            privateCommitMedianBytes=Get-Median @($runs | ForEach-Object { Get-Median @($_.samples | ForEach-Object { $_.private_bytes }) })
             oneLogicalCoreMedianPercent=Get-Median @($runs | ForEach-Object { [Math]::Round(100*$_.steady_process_cpu_ms/$_.steady_wall_ms,4) })
         }
     }
+    $receipt.Remove('runCheck')
     $receipt.status='measured'; $receipt.phase='completed'; $receipt.repeatsPerApp=3
-    $receipt.protocolSha256=$compareSha; $receipt.rawReceiptSha256=Read-Sha $rawPath
-    Copy-Item -LiteralPath $rawPath -Destination (Join-Path $out 'raw-dashboard.json')
 } catch {
-    foreach ($key in @('metrics','repeatsPerApp','protocolSha256','rawReceiptSha256')) { $receipt.Remove($key) }
+    foreach ($key in @('metrics','repeatsPerApp')) { $receipt.Remove($key) }
+    $receipt.diagnosticCode=$diagnostic
     $receipt.status='unavailable'; $receipt.reason = switch ($receipt.phase) {
         'verify-build' { 'The verified portable build and checksum from this run were unavailable.' }
         'verify-baseline' { 'The pinned provider-free 0.9.3 baseline was absent or failed integrity checks.' }
         default { 'The runner did not produce all matched dashboard measurements and counters.' }
     }
-    Write-Warning $receipt.reason
+    Write-Warning ($receipt.diagnosticCode + ': ' + $receipt.reason)
 } finally {
     $receipt | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $out 'dashboard-benchmark-receipt.json') -Encoding utf8
     Remove-Item -LiteralPath $work -Recurse -Force
