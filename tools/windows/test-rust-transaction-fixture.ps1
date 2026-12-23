@@ -49,6 +49,40 @@ function Invoke-Bounded([string]$Program,[string[]]$Arguments,[string]$Directory
         return @{code=$process.ExitCode; stdout=$out.GetAwaiter().GetResult()}
     } finally { $process.Dispose() }
 }
+function Get-FirstApplicationPath([string]$Name) {
+    # PowerShell can return several Application matches when Git/Rustup appear twice on the runner PATH.
+    $resolved=Get-Command -Name $Name -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    if ($null -eq $resolved -or -not $resolved.Path -or -not (Test-Path -LiteralPath $resolved.Path -PathType Leaf)) {
+        throw 'A required hosted application could not be resolved.'
+    }
+    return [string]$resolved.Path
+}
+function Assert-ReviewedGitCheckout([string]$Repository,[string]$ExpectedCommit,[string[]]$Allowed,
+    [Collections.IDictionary]$Result,[string]$GitApplication='git.exe') {
+    $Result.diagnosticCode='CHECKOUT_GIT_LOOKUP'
+    $git=Get-FirstApplicationPath $GitApplication
+    $Result.diagnosticCode='CHECKOUT_EXPECTED_COMMIT'
+    if ($ExpectedCommit -cnotmatch '^[a-f0-9]{40}$') { throw 'No exact expected Git commit supplied.' }
+    $Result.diagnosticCode='CHECKOUT_HEAD_COMMAND'
+    $head=Invoke-Bounded $git @('--no-pager','--no-optional-locks','rev-parse','--verify','HEAD') $Repository 15
+    if ($head.code -ne 0) { $Result.checkoutGitExitCode=$head.code; throw 'Could not verify the checkout HEAD.' }
+    $Result.diagnosticCode='CHECKOUT_HEAD_MISMATCH'
+    if ($head.stdout.Trim() -cne $ExpectedCommit) { throw 'Checkout HEAD does not match the selected commit.' }
+    $Result.diagnosticCode='CHECKOUT_INDEX_COMMAND'
+    $tracked=Invoke-Bounded $git @('--no-pager','--no-optional-locks','ls-files','--stage','--') $Repository 15
+    if ($tracked.code -ne 0) { $Result.checkoutGitExitCode=$tracked.code; throw 'Could not inspect the test-only Git index.' }
+    $Result.diagnosticCode='CHECKOUT_INDEX_COUNT'
+    $files=@($tracked.stdout.TrimEnd("`r","`n") -split '\r?\n')
+    $Result.checkoutIndexEntries=$files.Count
+    if ($files.Count -ne $Allowed.Count) { throw 'The test-only branch contains an unexpected number of tracked paths.' }
+    $Result.diagnosticCode='CHECKOUT_INDEX_PATH_OR_MODE'
+    $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $files) {
+        if ($row -cnotmatch '^100644 [a-f0-9]{40} 0\t([^\r\n]+)$') { throw 'Expected a stage-zero regular text file.' }
+        $path=$Matches[1]
+        if ($path -cnotin $Allowed -or -not $seen.Add($path)) { throw 'Unexpected or repeated path in the test-only Git index.' }
+    }
+}
 function Assert-ExactRustTestResult([string]$Stdout,[string]$TestName) {
     $text=$Stdout.Replace("`r`n","`n")
     $escaped=[regex]::Escape($TestName)
@@ -98,17 +132,7 @@ function Test-ExistingLocalNtfsTemp([string]$Path) {
 
 $work=$null; $exit=1
 try {
-    $receipt.diagnosticCode='CHECKOUT'
-    $git=(Get-Command git.exe -CommandType Application).Source
-    $head=Invoke-Bounded $git @('rev-parse','HEAD') $repo 15
-    if ($head.code -ne 0 -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or $head.stdout.Trim() -cne $env:GITHUB_SHA) {
-        throw 'Checkout does not match the selected commit.'
-    }
-    $tracked=Invoke-Bounded $git @('ls-files','--') $repo 15
-    $files=@($tracked.stdout.Trim() -split '\r?\n')
-    if ($tracked.code -ne 0 -or $files.Count -ne $allowed.Count -or @($files | Where-Object { $_ -cnotin $allowed }).Count -ne 0) {
-        throw 'The test-only branch contents did not match the reviewed allowlist.'
-    }
+    Assert-ReviewedGitCheckout $repo $env:GITHUB_SHA $allowed $receipt
     $receipt.diagnosticCode='SOURCE_PINS'
     foreach ($name in $sourcePins.Keys) {
         $path=Join-Path $repo $name
@@ -135,7 +159,7 @@ try {
         RUSTUP_HOME=(Join-Path $work 'rustup'); CARGO_HOME=(Join-Path $work 'cargo')
         RUSTUP_DIST_SERVER='https://static.rust-lang.org'; RUSTUP_UPDATE_ROOT='https://static.rust-lang.org/rustup'
     }
-    $rustup=(Get-Command rustup.exe -CommandType Application).Source
+    $rustup=Get-FirstApplicationPath 'rustup.exe'
     $install=Invoke-Bounded $rustup @('toolchain','install',$pin,'--profile','minimal','--no-self-update') $work 240 $buildEnv
     if ($install.code -ne 0) { throw 'Pinned Rust toolchain installation failed.' }
     $version=Invoke-Bounded $rustup @('run',$pin,'rustc','--version','--verbose') $work 20 $buildEnv
