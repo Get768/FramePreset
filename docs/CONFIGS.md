@@ -1,6 +1,6 @@
 # Configurations and rollback: what FramePreset changes
 
-The config module runs as your normal user. Scanning for games does not change any files. Close the game and its launcher settings, select the game and file, review the diff, then click **Apply**. The game or cloud synchronization can overwrite the file later. FramePreset does not prevent this or guarantee improved frame rates. Rollback will not overwrite later edits.
+The config module runs as your normal user. Scanning for games does not change any files. Close the game and its launcher settings, select the game and file, review the diff, then click **Apply**. The game or cloud synchronization can overwrite the file later. FramePreset does not prevent this or guarantee improved frame rates. Rollback refuses to proceed if it detects an intervening edit.
 
 ## Allowed profiles
 
@@ -36,9 +36,12 @@ The potato preset does not push internal resolution below in-game limits or subs
 
 Before replacement, FramePreset saves both versions and a timestamped record with SHA-256 digests under config-history/<random ID> in the application state directory. It verifies the backup before preparing a temporary file next to the target. On Windows, it requests atomic replacement through ReplaceFileW. If replacement is unsupported or access is denied, there is no less safe fallback. Do not elevate privileges just to edit game settings. The test branch on Linux uses os.replace.
 
-Rollback compares the current target and backup bytes with the expected digests. If the file changed after apply, rollback stops rather than replacing those changes. The user can merge manually. A grouped rollback preflights each included file and reverts entries newest first. Replacement is atomic **per file**, not across several files. If a later replacement fails, the app reports how many entries it restored.
+Rollback compares the current target and backup bytes with the expected digests. If it detects an intervening edit, rollback stops. Close the game, launcher settings, and other editors before applying or restoring a file. The digest check and atomic replacement are separate operations and do not lock or synchronize external writers. An independent edit made between those steps may still be overwritten.
 
-Backups may contain personal game settings. Keep them local; they do not replace your own independent backup. Digests detect accidental corruption, not someone with write access to the entire history. Do not edit the same file concurrently: the app's comparisons do not control other programs.
+Before replacing the target, rollback records its intent. If recording completion fails after the original bytes have been restored, FramePreset reports that the bytes were restored and asks you to retry. With that pending intent, a retry verifies the original bytes and finishes the history entry without rewriting the file. If the file still contains the applied bytes, it retries the replacement. It refuses to certify unrelated bytes or to infer completion from an original-file match without a recorded intent.
+
+Grouped rollback preflights all included files and reverts entries newest first. File replacement is atomic **per file**, not across several files. If a later replacement or history update fails, the app reports the number of entries whose bytes were restored during that attempt. Backups may contain personal game settings; keep them local and maintain your own independent backup. Digests detect corruption, not someone with write access to the entire history. These checks do not guarantee recovery after a power loss.
+
 
 ## Reproducing the tests
 

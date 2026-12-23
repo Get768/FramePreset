@@ -182,6 +182,8 @@ def analyze_csv(path: str | Path, pid: int | None = None) -> Snapshot:
     """Read a bounded local CSV without executing anything or modifying the source."""
     path = Path(path)
     try:
+        if os.name == 'nt':
+            path = _windows_csv_path(path, Path.cwd())
         _local_file(path)
         if not path.is_file() or path.stat().st_size > _MAX_CSV:
             raise TelemetryError('Choose a regular CSV file no larger than 64 MiB.')
@@ -205,13 +207,38 @@ def analyze_csv(path: str | Path, pid: int | None = None) -> Snapshot:
         raise TelemetryError('Could not read the CSV file.') from exc
 
 
+def _windows_local_syntax(p):
+    # Inspect before doing filesystem I/O. Preserve each component for the later
+    # lstat reparse checks rather than resolving links away with Path.resolve().
+    local_drive = re.fullmatch(r'[A-Za-z]:',p.drive)
+    if not p.is_absolute() or not local_drive or ':' in str(p)[2:] or '..' in p.parts:
+        raise TelemetryError('Choose a regular local file, not a network or device path.')
+    # Some DOS device names are recognized even on a normal drive path, and
+    # Win32 can normalize trailing dots/spaces in path components.
+    for component in p.parts[1:]:
+        dos = component.partition('.')[0].rstrip(' ').upper()
+        if (component.endswith(('.', ' ')) or '?' in component or '*' in component or
+                re.fullmatch(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', dos)):
+            raise TelemetryError('Choose a regular local file, not a network or device path.')
+    return p
+
+
+def _windows_csv_path(p, cwd):
+    if not p.is_absolute():
+        # Ordinary relative CSV paths are part of our CLI contract. Do not
+        # reinterpret drive-relative C:foo or root-relative \foo as ordinary.
+        if p.anchor:
+            raise TelemetryError('Choose a regular local file, not a network or device path.')
+        p = cwd / p
+    return _windows_local_syntax(p)
+
+
 def _local_file(p: Path):
     if os.name != 'nt':
         return
     # Reject UNC, devices/ADS, mapped network drives, and links (including directory
     # junctions). Do not traverse redirected directories to inspect what they point to.
-    if not p.is_absolute() or not re.fullmatch(r'[A-Za-z]:', p.drive) or ':' in str(p)[2:]:
-        raise TelemetryError('Choose a regular local file, not a network or device path.')
+    _windows_local_syntax(p)
     drive_type = ctypes.WinDLL('kernel32', use_last_error=True).GetDriveTypeW
     drive_type.argtypes, drive_type.restype = [ctypes.c_wchar_p], ctypes.c_uint
     if drive_type(p.anchor) not in (2, 3):

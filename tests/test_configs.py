@@ -143,6 +143,120 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.service.list_backups(),[])
         self.assertEqual(len(list(self.service.store.glob("*/original.bin"))),1)
 
+    def test_restore_intent_write_failure_precedes_target_replace(self):
+        original=self.f.read_bytes()
+        ident=self.service.apply(self._plan())
+        edited=self.f.read_bytes()
+        record=self.service.store/ident
+        with patch("aethertune.configs._journal_mark",side_effect=OSError("test: intent write failed")), \
+             patch("aethertune.configs._replace") as replace:
+            with self.assertRaisesRegex(OSError,"intent write failed"):
+                self.service.restore(ident)
+        replace.assert_not_called()
+        self.assertEqual(self.f.read_bytes(),edited)
+        self.assertFalse((record/"restore-pending").exists())
+        self.assertFalse(self.service.list_backups()[0]["restored"])
+        self.service.restore(ident)
+        self.assertEqual(self.f.read_bytes(),original)
+
+    def test_failed_replace_with_pending_intent_retries_write(self):
+        original=self.f.read_bytes()
+        ident=self.service.apply(self._plan())
+        edited=self.f.read_bytes()
+        record=self.service.store/ident
+        with patch("aethertune.configs._replace",side_effect=OSError("test: target replace failed")):
+            with self.assertRaisesRegex(OSError,"target replace failed"):
+                self.service.restore(ident)
+        self.assertTrue((record/"restore-pending").is_file())
+        self.assertEqual(self.f.read_bytes(),edited)
+        self.assertFalse(self.service.list_backups()[0]["restored"])
+        self.service.restore(ident)
+        self.assertEqual(self.f.read_bytes(),original)
+        self.assertTrue(self.service.list_backups()[0]["restored"])
+
+    def test_failed_completion_write_retries_ledger_only(self):
+        from aethertune.configs import _journal_mark
+        original=self.f.read_bytes()
+        ident=self.service.apply(self._plan())
+        def fail_final(path):
+            if path.name=="restored":
+                raise OSError("test: completion write failed")
+            _journal_mark(path)
+        with patch("aethertune.configs._journal_mark",side_effect=fail_final):
+            with self.assertRaisesRegex(ConfigError,"original bytes were restored"):
+                self.service.restore(ident)
+        self.assertEqual(self.f.read_bytes(),original)
+        self.assertFalse(self.service.list_backups()[0]["restored"])
+        with patch("aethertune.configs._replace") as replace:
+            self.service.restore(ident)
+        replace.assert_not_called()
+        self.assertEqual(self.f.read_bytes(),original)
+        self.assertTrue(self.service.list_backups()[0]["restored"])
+
+    def test_pending_does_not_certify_foreign_bytes(self):
+        from aethertune.configs import _journal_mark
+        original=self.f.read_bytes()
+        ident=self.service.apply(self._plan())
+        def fail_final(path):
+            if path.name=="restored":
+                raise OSError("test: completion write failed")
+            _journal_mark(path)
+        with patch("aethertune.configs._journal_mark",side_effect=fail_final):
+            with self.assertRaises(ConfigError):
+                self.service.restore(ident)
+        self.assertEqual(self.f.read_bytes(),original)
+        foreign=b"Foreign writer after rollback"
+        self.f.write_bytes(foreign)
+        with self.assertRaises(ConfigError):
+            self.service.restore(ident)
+        with self.assertRaisesRegex(ConfigError,"No files were restored"):
+            self.service.restore_all()
+        self.assertEqual(self.f.read_bytes(),foreign)
+        self.assertFalse(self.service.list_backups()[0]["restored"])
+
+    def test_original_bytes_without_intent_are_not_a_successful_restore(self):
+        original=self.f.read_bytes()
+        ident=self.service.apply(self._plan())
+        self.f.write_bytes(original)  # Manually returned to original by another writer.
+        with self.assertRaises(ConfigError):
+            self.service.restore(ident)
+        self.assertEqual(self.f.read_bytes(),original)
+        self.assertFalse(self.service.list_backups()[0]["restored"])
+
+    def test_grouped_count_and_retry_after_failed_completion_write(self):
+        from aethertune.configs import _journal_mark
+        original=self.f.read_bytes()
+        older=self.service.apply(self._plan("max_fps"))
+        intermediate=self.f.read_bytes()
+        newer=self.service.apply(self._plan("visual"))
+        def fail_final(path):
+            if path.name=="restored":
+                raise OSError("test: completion write failed")
+            _journal_mark(path)
+        with patch("aethertune.configs._journal_mark",side_effect=fail_final):
+            with self.assertRaisesRegex(ConfigError,"Restored 1 of 2 entries.*original bytes were restored") as failure:
+                self.service.restore_all()
+        from aethertune.i18n import Message
+        diagnostic=failure.exception.args[0]
+        self.assertIsInstance(diagnostic,Message)
+        self.assertIsInstance(diagnostic.fields["detail"],Message)
+        self.assertEqual(self.f.read_bytes(),intermediate)
+        self.assertFalse((self.service.store/older/"restore-pending").exists())
+        self.assertTrue((self.service.store/newer/"restore-pending").exists())
+        self.assertTrue(all(not row["restored"] for row in self.service.list_backups()))
+        self.assertEqual(self.service.restore_all(),2)
+        self.assertEqual(self.f.read_bytes(),original)
+        self.assertTrue(all(row["restored"] for row in self.service.list_backups()))
+
+    def test_incomplete_marker_is_not_a_valid_completion(self):
+        ident=self.service.apply(self._plan())
+        edited=self.f.read_bytes()
+        (self.service.store/ident/"restored").write_bytes(b"partial")
+        self.assertFalse(self.service.list_backups()[0]["restored"])
+        with self.assertRaisesRegex(ConfigError,"history entry is damaged"):
+            self.service.restore_all()
+        self.assertEqual(self.f.read_bytes(),edited)
+
     def test_noop_and_busy_lock_rejections(self):
         with self.assertRaises(ConfigError):
             self.service.apply(self.service.preview(*self.ctx,edits={"sg.TextureQuality":2}))
@@ -158,12 +272,37 @@ class ConfigTests(unittest.TestCase):
         self.f.unlink(); os.link(other,self.f)
         with self.assertRaises(ConfigError): self._plan()
 
-    def steam(self, id_,name):
+    def steam(self, id_,name, eol="\r\n"):
         apps=self.base/"Steam Library"/"steamapps"
         root=apps/"common"/name; root.mkdir(parents=True,exist_ok=True)
-        (apps/f"appmanifest_{id_}.acf").write_text(
-            '"AppState"\n{\n\t"appid"\t"'+id_+'"\n\t"installdir"\t"'+name+'"\n}',encoding="utf-8")
+        contents=eol.join(('"AppState"', '{', f'\t"appid"\t"{id_}"', f'\t"installdir"\t"{name}"', '}'))
+        # Real Windows-style bytes even when running this fixture on Linux.
+        (apps/f"appmanifest_{id_}.acf").write_bytes(contents.encode("utf-8"))
         return root
+
+    def test_steam_manifest_physical_line_endings_and_unique_identity(self):
+        for newline in ("\r\n","\n","\r"):
+            with self.subTest(line_ending=repr(newline)):
+                root=self.steam("367520","Hollow Knight",newline)
+                (root/"hollow_knight.exe").write_bytes(b"inert")
+                (root/"UnityPlayer.dll").write_bytes(b"inert")
+                boot=root/"hollow_knight_Data"/"boot.config"
+                boot.parent.mkdir(exist_ok=True)
+                boot.write_bytes(b"other=1\r\n")
+                ctx=(root,boot,"unity","steam:367520")
+                self.assertEqual(self.service.candidates(root,ctx[2],ctx[3]),[boot])
+                self.assertTrue(self.service.inspect(*ctx)["writable"])
+                acf=root.parent.parent/"appmanifest_367520.acf"
+                baseline=acf.read_bytes()
+                sep=newline.encode("ascii")
+                for extra in (b'"APPID" "367520"',b'"INSTALLDIR" "Hollow Knight"'):
+                    acf.write_bytes(baseline[:-1]+extra+sep+b'}')
+                    self.assertFalse(self.service.inspect(*ctx)["writable"])
+                acf.write_bytes(baseline.replace(b'"367520"',b'"1601580"'))
+                self.assertFalse(self.service.inspect(*ctx)["writable"])
+                acf.write_bytes(baseline.replace(b'"Hollow Knight"',b'"Different game"'))
+                self.assertFalse(self.service.inspect(*ctx)["writable"])
+                self.assertEqual(boot.read_bytes(),b"other=1\r\n")
 
     def test_frostpunk_real_profile_checks_manifest_location_known_marker_and_anti_cheat(self):
         root=self.steam("1601580","Frostpunk2")

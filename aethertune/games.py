@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import ntpath
 import os
 import re
 import stat
@@ -60,11 +61,29 @@ def _file(p):
     return _local(p) and p.is_file()
 
 
+_DOS_DEVICE_NAMES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"})
+_DOS_PORT_NUMBERS = "123456789¹²³"
+
+
+def _reserved_windows_leaf(name: str) -> bool:
+    # Applies the same Windows name policy to launcher fixtures on every host.
+    # PureWindowsPath.is_reserved() was removed in Python 3.15.
+    check = getattr(ntpath, "isreserved", None)
+    if check is not None:
+        return check(name)
+    # The caller already ruled out separators, control characters, wildcards,
+    # streams and trailing punctuation. Older Python needs the DOS-device check.
+    device = name.partition(".")[0].rstrip(" ").upper()
+    return device in _DOS_DEVICE_NAMES or (
+        len(device) == 4 and device[:3] in ("COM", "LPT") and device[3] in _DOS_PORT_NUMBERS
+    )
+
+
 def _leaf(s):
     if not isinstance(s,str) or not 1<=len(s)<=200 or s.endswith((" ",".")):
         return False
     return (s not in {".",".."} and not any(ord(c)<32 or c in '/\\:*?"<>|' for c in s)
-            and not PureWindowsPath(s).is_reserved())
+            and not _reserved_windows_leaf(s))
 
 
 def _children(p, limit=400):

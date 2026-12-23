@@ -4,6 +4,7 @@ import tempfile
 
 from .i18n import LANGUAGES
 from .state import Preferences
+from .telemetry import Snapshot
 from .ui import App, COPY, NAV
 
 
@@ -34,6 +35,24 @@ def run(root):
                     labels=[w.cget("text") for w in app.content.winfo_children() if w.winfo_class()=="Label"]
                     _check(app.tr(COPY[key][1]) in labels, f"Missing page title for {tag}: {key}")
                     _check(app.content.winfo_width()>350, f"Page layout unavailable for {tag}: {key}")
+            app.change_language("en-US")
+            app.page("osd")
+            app.overlay.open()
+            root.update()
+            _check(app.overlay.window.winfo_viewable(), "The HUD did not map")
+            # Controlled display input only: no game, process launch, ETW or real sensors.
+            sample=Snapshot("live","",42,samples=200,fps=103.2,avg_fps=99.0,low_1=74.0,
+                            frame_ms=9.7,history_ms=(9.0,10.0,12.0,9.7))
+            app.draw_overlay(sample)
+            _check(bool(app.overlay.canvas.find_withtag("frame-trace")), "The HUD did not graph frame samples")
+            app.display_paused=True
+            app.draw_overlay(sample)
+            _check(not app.overlay.canvas.find_withtag("frame-trace"), "Paused HUD exposed old frames")
+            app.display_paused=False
+            app.offline=Snapshot("offline","",42)
+            app.draw_overlay(sample)
+            _check(not app.overlay.canvas.find_withtag("frame-trace"), "Recorded CSV escaped into the live HUD")
+            app.overlay.close()
             if errors:
                 raise RuntimeError("A Tk callback failed") from errors[0]
         finally:

@@ -88,3 +88,30 @@ class GamesTests(unittest.TestCase):
         self.assertEqual(games._vdf('"key" {'*24),{})
         self.assertEqual(games._vdf('"x"'),{})
         for x in ["C:evil","NUL","..","x/y","more\\data",".","ending."]: self.assertFalse(games._leaf(x),x)
+
+
+    def test_windows_device_names_on_older_python_without_purepath_method(self):
+        class RemovedMethod:
+            def __get__(self, _instance, _owner):
+                raise AttributeError("PureWindowsPath.is_reserved was removed")
+
+        with patch.object(games.ntpath, "isreserved", None, create=True), patch.object(
+            games.PureWindowsPath, "is_reserved", RemovedMethod(), create=True
+        ):
+            for name in (
+                "CON", "PRN.log", "AUX", "nUl  .tar.gz", "CONIN$", "conout$.txt",
+                "com1.ini", "LPT9", "COM¹.bin", "Lpt².exe", "LPT³.txt",
+                "trailing ", "trailing.", "stream:content", "with\x00nul", "x/y",
+            ):
+                with self.subTest(name=name):
+                    self.assertFalse(games._leaf(name))
+            for name in ("Game", "Game 1.2", "conquest", "COM10", "NUL-side.ini", "Казань"):
+                with self.subTest(name=name):
+                    self.assertTrue(games._leaf(name))
+
+    def test_windows_leaf_delegates_to_ntpath_on_newer_python(self):
+        with patch.object(games.ntpath, "isreserved", side_effect=[True, False], create=True) as check:
+            self.assertFalse(games._leaf("device.ext"))
+            self.assertTrue(games._leaf("Normal game"))
+            self.assertFalse(games._leaf("invalid:stream"))
+        self.assertEqual([call.args for call in check.call_args_list], [("device.ext",), ("Normal game",)])

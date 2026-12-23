@@ -80,7 +80,7 @@ def merge_catalog(reference: dict[str, str], catalog: dict[str, str]) -> dict[st
 @lru_cache(maxsize=len(LANGUAGES) + 1)
 def _load(tag: str) -> dict[str, str]:
     try:
-        english = _read_catalog(_CATALOG_DIR / f"{DEFAULT}.json")
+        english = {key:key for key in _read_catalog(_CATALOG_DIR / f"{DEFAULT}.json")}
     except (OSError, ValueError):
         english = {}
     if tag == DEFAULT:

@@ -98,6 +98,8 @@ class CatalogTests(unittest.TestCase):
             app.page=Mock()
             app.capture=Mock()
             app.hw_values={}
+            app.offline=None
+            app.display_paused=False
             app.change_language("zh-Hans")
             self.assertEqual(app.tr.tag,"zh-Hans")
             self.assertEqual(Preferences(Path(temp)).values["language"],"zh-Hans")

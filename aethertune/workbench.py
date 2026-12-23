@@ -211,7 +211,7 @@ class WorkbenchPages:
         except (ValueError,OSError) as e:
             self.error(e)
     def page_backups(self):
-        p=self.section("SAFEGUARD / LEDGER","Your backups","Rollback checks that the current file still matches FramePreset's edit. Other changes are never overwritten.")
+        p=self.section("SAFEGUARD / LEDGER","Your backups","Close the game and any editors before restoring. FramePreset checks the file against the saved edit and stops if it detects a conflict.")
         try:
             rows=self.service.list_backups()
         except (ValueError,OSError) as e:

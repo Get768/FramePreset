@@ -6,6 +6,7 @@ from pathlib import Path
 from .theme import *
 from .overlay import Hotkeys
 from .telemetry import analyze_csv
+from .graphs import draw as draw_signal
 
 CORNERS={"Top left":"top-left","Top right":"top-right","Bottom left":"bottom-left","Bottom right":"bottom-right"}
 MODES={"FPS only":"fps","Compact":"line","Full HUD":"graph"}
@@ -23,9 +24,10 @@ class CapturePages:
         self.page_widgets["capture_metrics"].pack(anchor="w",pady=(3,2))
         self.page_widgets["capture_sub"]=readable(p,"")
         self.page_widgets["capture_sub"].pack(anchor="w",pady=(2,6))
-        graph=tk.Canvas(p,height=60,bg=RAISED,highlightthickness=0,bd=0)
+        graph=tk.Canvas(p,height=106,bg=RAISED,highlightthickness=0,bd=0)
         graph.pack(fill="x")
         self.page_widgets["capture_graph"]=graph
+        graph.bind("<Configure>",lambda _:self.update_capture(),add="+")
         r=frame(p)
         r.pack(fill="x",pady=(9,1))
         label(r,self.tr("Game PID"),fg=DIM).pack(side="left",padx=(0,7))
@@ -35,6 +37,8 @@ class CapturePages:
             readable(p,Path(self.trace_exe.get()).name).pack(anchor="w")
         self.actions(p,[("Start capture",self.start_capture,True),("Stop",self.stop_capture,False),("Reset stats",self.reset_capture,False)])
         self.actions(p,[("Import CSV",self.read_trace,False),("Back to live",self.return_to_live,False)])
+        self.actions(p,[("Resume display" if self.display_paused else "Pause display",self.toggle_display_pause,False)])
+        readable(p,self.tr("Pausing clears the live display but leaves capture running.")).pack(anchor="w",pady=(1,3))
         readable(p,self.tr("Find the PID under Task Manager → Details. Importing a CSV starts no process. Render latency is not total system latency.")).pack(anchor="w",pady=6)
         p=self.section("HUD / APPEARANCE","Overlay appearance","For windowed and borderless games on the primary display. Exclusive fullscreen and game restrictions may hide an external overlay.")
         cur=self.prefs.values
@@ -139,7 +143,7 @@ class CapturePages:
                 self.notice("Overlay hidden.")
             else:
                 self.overlay.open()
-                self.overlay.draw(self.capture.snapshot(),self.hw_values)
+                self.draw_overlay()
                 self.notice("Overlay enabled. Start a capture for FPS readings.")
         except (RuntimeError,OSError,tk.TclError) as e:
             self.error(e)
@@ -157,24 +161,16 @@ class CapturePages:
         pw=self.page_widgets
         if not pw.get("capture_status"):
             return
+        replay=self.offline is not None
+        paused=self.display_paused and not replay
         s=self.offline or self.capture.snapshot()
-        src=self.tr("CSV RECORDING" if self.offline is not None else "LIVE ETW")
-        pw["capture_status"].configure(text=f"{src}  ·  {self.tr(s.detail)}")
-        fmt=lambda v,d=1: "—" if v is None else f"{v:.{d}f}"
+        visible=s.status in ("live","offline") and not paused
+        src=self.tr("CSV RECORDING" if replay else "LIVE ETW")
+        detail=self.tr("Display paused") if paused else self.tr(s.detail)
+        pw["capture_status"].configure(text=f"{src}  ·  {detail}",
+                                       fg=AMBER if replay else GREEN if visible else DIM)
+        fmt=lambda v,d=1: "—" if v is None or not visible else f"{v:.{d}f}"
         pw["capture_metrics"].configure(text=self.tr("FPS {fps}   Avg {average}   1% low {low}   0.1% low {very_low}", fps=fmt(s.fps,0), average=fmt(s.avg_fps,0), low=fmt(s.low_1,0), very_low=fmt(s.low_01,0)))
-        pw["capture_sub"].configure(text=self.tr("Frame: {frame} ms · Present-to-render complete: {latency} ms · Samples: {count} · PID: {pid}", frame=fmt(s.frame_ms), latency=fmt(s.render_latency_ms), count=s.samples, pid=s.pid or "—"))
-        c=pw["capture_graph"]
-        c.delete("all")
-        w=max(20,c.winfo_width())
-        h=58
-        for y in (10,30,50):
-            c.create_line(0,y,w,y,fill=LINE)
-        arr=s.history_ms[-100:]
-        if len(arr)>1:
-            upper=max(1,max(arr))
-            pts=[]
-            for i,v in enumerate(arr):
-                pts.extend((i*(w-1)/(len(arr)-1),h-4-v/upper*(h-9)))
-            c.create_line(*pts,fill=CYAN,width=2)
-        else:
-            c.create_text(w/2,h/2,text=self.tr("No frame samples"),fill=MUTED,font=(FONT,9))
+        pw["capture_sub"].configure(text=self.tr("Frame: {frame} ms · Present-to-render complete: {latency} ms · Samples: {count} · PID: {pid}", frame=fmt(s.frame_ms), latency=fmt(s.render_latency_ms), count=s.samples if visible else "—", pid=s.pid or "—"))
+        draw_signal(pw["capture_graph"],s.history_ms if visible else (),empty=detail,suffix=" ms",
+                    line="#FFC582" if replay else CYAN,fill="#30251C" if replay else "#112C32")

@@ -3,12 +3,12 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 BASE="#000000"
-PANEL="#0A0A0C"
-RAISED="#101014"
-LINE="#23232B"
-TEXT="#F4F4F6"
-DIM="#A3A3AF"
-MUTED="#858593"
+PANEL="#0B1014"
+RAISED="#111A20"
+LINE="#293640"
+TEXT="#ECF4F8"
+DIM="#B4C0CC"
+MUTED="#93A1B0"
 CYAN="#00F0FF"
 GREEN="#00E676"
 AMBER="#FFB300"

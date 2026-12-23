@@ -25,6 +25,17 @@ import uuid
 class ConfigError(ValueError):
     """Expected, actionable rejection; no elevated rights should be requested."""
 
+class _RollbackJournalError(ConfigError):
+    """The target reached its original bytes; recording completion failed."""
+
+
+_ROLLBACK_HISTORY_WARNING = (
+    "The original bytes were restored, but the history could not be updated. Retry rollback to finish recording it."
+)
+_MARKER = b"1\n"
+_PENDING = "restore-pending"
+
+
 MAX_CONFIG = 512 * 1024
 UE_KEYS = {"sg.ShadowQuality": (0, 3), "sg.EffectsQuality": (0, 3),
            "sg.PostProcessQuality": (0, 3), "sg.ViewDistanceQuality": (0, 3),
@@ -178,6 +189,30 @@ def _new_file(p, data):
         os.fsync(f.fileno())
 
 
+def _journal_mark(path):
+    """Write a complete marker before publishing it, without an in-place partial marker."""
+    fd, name = tempfile.mkstemp(prefix=".rollback-", suffix=".tmp", dir=path.parent)
+    stage = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(_MARKER)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stage, path)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def _has_marker(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    if _read(path, 64) != _MARKER:
+        raise ConfigError("The backup history entry is damaged.")
+    return True
+
+
 def _replace(target, data, expected):
     """Prepare sibling first, then compare and atomically replace (no in-place truncation)."""
     original = _read(target)
@@ -228,9 +263,13 @@ class ConfigService:
         if root.parent.name.lower() != "common" or root.parent.parent.name.lower() != "steamapps":
             raise ConfigError("Choose a recognized Steam installation, not an arbitrary directory.")
         app = root.parent.parent / ("appmanifest_" + gid + ".acf")
-        s, _, _ = _decode(_read(app, 512*1024))
+        text, _, _ = _decode(_read(app, 512*1024))
+        # Work with physical ACF lines; MULTILINE '$' leaves the carriage
+        # return in CRLF files, causing legitimate Windows manifests to fail.
+        lines = re.split(r"\r\n|\n|\r", text)
         for key, value in (("appid", gid), ("installdir", root.name)):
-            vals = re.findall(r'(?im)^[ \t]*"' + key + r'"[ \t]+"([^"\r\n]+)"[ \t]*$', s)
+            field = re.compile(r'[ \t]*"' + key + r'"[ \t]+"([^"\r\n]+)"[ \t]*', re.IGNORECASE)
+            vals = [match[1] for line in lines if (match := field.fullmatch(line))]
             if len(vals) != 1 or vals[0].casefold() != value.casefold():
                 raise ConfigError("The Steam manifest does not match this game directory.")
         anticheat = ("EasyAntiCheat", "EasyAntiCheat_EOS", "BattlEye", "Vanguard",
@@ -392,7 +431,11 @@ class ConfigService:
                     rec,meta=self._record(entry.name)
                     if (rec/"not-applied").exists():
                         continue
-                    meta["restored"]=(rec/"restored").is_file()
+                    try:
+                        meta["restored"] = _has_marker(rec/"restored")
+                    except (ConfigError, OSError):
+                        # Keep a damaged completion marker visible and block restore preflight.
+                        meta["restored"] = False
                     records.append(meta)
                 except ConfigError:
                     continue
@@ -407,14 +450,27 @@ class ConfigService:
         raw=_read(rec/"original.bin")
         if _sha(raw)!=meta["before_sha256"] or _sha(_read(rec/"applied.bin"))!=meta["after_sha256"]:
             raise ConfigError("The backup is damaged. Nothing was restored.")
-        if (rec/"restored").exists() or (rec/"not-applied").exists():
+        if _has_marker(rec/"restored") or (rec/"not-applied").exists():
             raise ConfigError("This entry is not an active change.")
-        return rec,meta,target,raw
+        pending = _has_marker(rec/_PENDING)
+        return rec,meta,target,raw,pending
 
     def _restore_unlocked(self, ident):
-        rec,meta,target,raw=self._restore_input(ident)
-        _replace(target,raw,meta["after_sha256"])
-        _new_file(rec/"restored",b"1\n")
+        rec,meta,target,raw,pending=self._restore_input(ident)
+        current = _sha(_read(target))
+        if pending and current == meta["before_sha256"]:
+            # Prior attempt already reached the original bytes. Repair metadata only.
+            pass
+        elif current == meta["after_sha256"]:
+            if not pending:
+                _journal_mark(rec/_PENDING)
+            _replace(target,raw,meta["after_sha256"])
+        else:
+            raise ConfigError("The file changed. Generate a new preview to continue.")
+        try:
+            _journal_mark(rec/"restored")
+        except OSError as exc:
+            raise _RollbackJournalError(Message(_ROLLBACK_HISTORY_WARNING)) from exc
 
     def restore(self, ident: str):
         with self._lock():
@@ -427,10 +483,10 @@ class ConfigService:
                       and (game_id is None or r["game_id"]==_gid(game_id))]
             current={}
             for r in sequence:
-                _,meta,target,_=self._restore_input(r["id"])
+                _,meta,target,_,pending=self._restore_input(r["id"])
                 if target not in current:
                     current[target]=_sha(_read(target))
-                if current[target]!=meta["after_sha256"]:
+                if current[target]!=meta["after_sha256"] and not (pending and current[target]==meta["before_sha256"]):
                     raise ConfigError(Message("No files were restored because of a conflict in {path}", path=target))
                 current[target]=meta["before_sha256"]
             done=0
@@ -438,6 +494,8 @@ class ConfigService:
                 try:
                     self._restore_unlocked(r["id"]); done+=1
                 except (OSError,ConfigError) as exc:
+                    if isinstance(exc, _RollbackJournalError):
+                        done += 1  # Bytes count as restored; the ledger can be reconciled on retry.
                     raise ConfigError(Message("Restored {count} of {total} entries. The remaining entries were not changed: {detail}", count=done, total=len(sequence), detail=exception_text(exc))) from exc
             return done
 

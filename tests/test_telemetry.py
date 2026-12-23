@@ -3,9 +3,9 @@ import math
 import os
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from aethertune.telemetry import (PresentMonCapture, TelemetryError, analyze_csv,
-                                  _Analysis, _arguments, _read_verified, _MAX_LINE)
+                                  _Analysis, _arguments, _read_verified, _MAX_LINE, _windows_csv_path, _windows_local_syntax)
 
 HEADER = 'Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents,msUntilRenderComplete\n'
 
@@ -81,6 +81,24 @@ class TelemetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'PresentMon-2.6.1-x64.exe';p.write_bytes(b'Not a release executable')
             with self.assertRaisesRegex(TelemetryError,'does not match'): _read_verified(p)
+
+    def test_windows_csv_paths_preserve_regular_relative_parent_chain(self):
+        cwd=PureWindowsPath(r'C:\actions\work\FramePreset')
+        self.assertEqual(_windows_csv_path(PureWindowsPath('examples/synthetic-frames.csv'),cwd),
+                         PureWindowsPath(r'C:\actions\work\FramePreset\examples\synthetic-frames.csv'))
+        direct=PureWindowsPath(r'D:\資料\scene.csv')
+        self.assertEqual(_windows_csv_path(direct,cwd),direct)
+
+    def test_windows_csv_refuses_drive_relative_unc_devices_ads_and_ambiguous_names(self):
+        cwd=PureWindowsPath(r'C:\actions\work\FramePreset')
+        for raw in (r'Q:trace.csv',r'\trace.csv',r'\\example.invalid\share\trace.csv',
+                    r'\\?\C:\trace.csv',r'\\.\COM1',r'D:\trace.csv:other',r'..\trace.csv',
+                    r'D:\fixtures.\trace.csv',r'D:\con.csv',r'D:\com².csv',r'D:\fi*e.csv'):
+            with self.subTest(path=raw),self.assertRaises(TelemetryError):
+                _windows_csv_path(PureWindowsPath(raw),cwd)
+        with self.assertRaises(TelemetryError): _windows_local_syntax(PureWindowsPath('trace.csv'))
+        with self.assertRaises(TelemetryError):
+            _windows_csv_path(PureWindowsPath('trace.csv'),PureWindowsPath(r'\\server\share\project'))
 
     def test_idle_lifecycle_and_platform_guard(self):
         c=PresentMonCapture(); self.assertEqual(c.snapshot().status,'idle');c.reset()

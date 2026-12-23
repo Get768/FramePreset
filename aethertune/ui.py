@@ -16,6 +16,7 @@ from .overlay import Overlay, Hotkeys
 from .power import PowerSession
 from .workbench import WorkbenchPages
 from .capture_ui import CapturePages
+from .graphs import draw as draw_signal
 
 NAV=(("dashboard","01","Dashboard"), ("games","02","Game library"), ("tuning","03","Config editor"),("power","04","Game mode"),("osd","05","FPS overlay"),("backups","06","Backup history"),("settings","07","Settings"))
 COPY={
@@ -46,6 +47,7 @@ class App(WorkbenchPages, CapturePages):
         self.overlay.tr=self.tr
         self.hotkeys=None
         self.offline=None
+        self.display_paused=False
         self.events=queue.Queue()
         self.jobs=set()
         self.tim=None
@@ -81,6 +83,13 @@ class App(WorkbenchPages, CapturePages):
         r=self.root
         init_styles(r)
         r.title(self.tr("FramePreset · graphics settings and FPS"))
+        if os.name=="nt":
+            icon=Path(__file__).resolve().parents[1]/"assets"/"framepreset.ico"
+            if icon.is_file():
+                try:
+                    r.iconbitmap(default=str(icon))
+                except tk.TclError:
+                    pass
         r.geometry("1180x800")
         r.minsize(960,640)
         r.columnconfigure(1,weight=1)
@@ -155,7 +164,7 @@ class App(WorkbenchPages, CapturePages):
         for widget,source,fields in self.shell_labels:
             widget.configure(text=self.tr(source,**fields))
         self.page(self.active)
-        self.overlay.draw(self.capture.snapshot(), self.hw_values)
+        self.draw_overlay()
 
     def _wheel(self,e):
         if e.widget.winfo_class() in ("Text","Treeview","TCombobox","Listbox","Spinbox","Scale","TScale"):
@@ -224,8 +233,17 @@ class App(WorkbenchPages, CapturePages):
                 self._update_overview()
             if self.active=="osd":
                 self.update_capture()
-            self.overlay.draw(snap,self.hw_values)
+            self.draw_overlay(snap)
         self.tim=self.root.after(125,self._poll)
+    def draw_overlay(self, snapshot=None):
+        self.overlay.draw(snapshot or self.capture.snapshot(),self.hw_values,
+                          recording_view=self.offline is not None,paused=self.display_paused)
+
+    def toggle_display_pause(self):
+        self.display_paused=not self.display_paused
+        self.rerender("osd")
+        self.draw_overlay()
+
     def page(self,key):
         self.active=key
         self.page_widgets={}
@@ -289,17 +307,26 @@ class App(WorkbenchPages, CapturePages):
             return
         row=frame(self.content)
         row.pack(fill="x",pady=(0,12))
-        row.columnconfigure((0,1,2),weight=1,uniform="info")
-        for idx,(key,cap) in enumerate([("cpu","CPU  /  LOAD"),("ram","RAM  /  IN USE"),("fps","GAME  /  FPS")]):
+        row.columnconfigure((0,1,2,3),weight=1,uniform="info")
+        for idx,(key,cap) in enumerate([("fps","GAME  /  FPS"),("gpu","GPU / LOAD"),("cpu","CPU  /  LOAD"),("ram","RAM  /  IN USE")]):
             outer,p=card(row,pad=14)
-            outer.grid(row=0,column=idx,sticky="nsew",padx=(0,8 if idx<2 else 0))
+            outer.grid(row=0,column=idx,sticky="nsew",padx=(0,8 if idx<3 else 0))
             caption(p,self.tr(cap)).pack(anchor="w")
-            w=label(p,"—",size=23,bold=True)
+            w=label(p,"—",size=24,bold=True,fg=CYAN if key=="fps" else TEXT)
             w.pack(anchor="w",pady=(6,0))
             self.page_widgets[key]=w
+        p=self.section("FRAME / SIGNAL","Frame time")
+        status=readable(p,"")
+        status.pack(anchor="w",pady=(0,6))
+        self.page_widgets["frame_status"]=status
+        c=tk.Canvas(p,height=104,bg=RAISED,highlightthickness=0,bd=0)
+        c.pack(fill="x")
+        c.bind("<Configure>",lambda _:self._update_overview(),add="+")
+        self.page_widgets["frame_chart"]=c
         p=self.section("SIGNAL  01","CPU utilization")
-        c=tk.Canvas(p,height=92,bg=PANEL,highlightthickness=0,bd=0)
+        c=tk.Canvas(p,height=69,bg=RAISED,highlightthickness=0,bd=0)
         c.pack(fill="x",pady=6)
+        c.bind("<Configure>",lambda _:self._update_overview(),add="+")
         self.page_widgets["chart"]=c
         w=readable(p,"")
         w.pack(anchor="w")
@@ -318,22 +345,15 @@ class App(WorkbenchPages, CapturePages):
         fmt=lambda v,s: ("—" if v is None else s.format(v))
         pw["cpu"].configure(text=fmt(h.get("cpu_percent"),"{:.0f} %"))
         pw["ram"].configure(text=fmt(h.get("ram_used_gib"),"{:.1f} GiB"))
+        pw["gpu"].configure(text=fmt(h.get("gpu_percent"),"{:.0f} %"))
         sn=self.capture.snapshot()
-        pw["fps"].configure(text=fmt(sn.fps if sn.status=="live" else None,"{:.0f}"))
-        c=pw["chart"]
-        c.delete("all")
-        w=max(20,c.winfo_width())
-        hgt=90
-        for y in (8,32,55,80):
-            c.create_line(0,y,w,y,fill=LINE)
-            c.create_text(2,y+2,anchor="nw",fill=MUTED,text=str(round((80-y)/72*100)),font=(MONO,7))
-        if len(self.hist)>1:
-            pts=[]
-            for i,v in enumerate(self.hist):
-                pts.extend((30+i*max(1,w-34)/max(1,len(self.hist)-1),80-max(0,min(100,v))*.72))
-            c.create_line(*pts,fill=CYAN,width=2)
-        else:
-            c.create_text(w/2,hgt/2,text=self.tr("Waiting for Windows counters"),fill=DIM,font=(FONT,10))
+        live=sn.status=="live" and not self.display_paused
+        pw["fps"].configure(text=fmt(sn.fps if live else None,"{:.0f}"))
+        status=self.tr("Display paused") if self.display_paused else self.tr(sn.detail)
+        pw["frame_status"].configure(text=status,fg=GREEN if live else DIM)
+        draw_signal(pw["frame_chart"],sn.history_ms if live else (),empty=status,suffix=" ms")
+        draw_signal(pw["chart"],self.hist,ceiling=100,empty=self.tr("Waiting for Windows counters"),
+                    suffix="%",line="#4CB58D",fill="#142D2A")
         notes=pressure_hints(self.samples)
         msg="  ".join(map(self.tr,notes)) if notes else self.tr("Compare frame times on the same in-game route to investigate dips.")
         pw["pressure"].configure(text=msg)

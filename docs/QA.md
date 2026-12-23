@@ -3,11 +3,12 @@
 ## Covered by portable tests
 
 - Hardware and game discovery: synthetic launcher manifests, engine evidence, ambiguous or unknown values, and representative hardware responses.
-- Configuration files: encoding, byte-order marks, CRLF, duplicate keys, bounds, approved paths and backup integrity. A change after preview blocks application; a change after application blocks rollback.
+- Configuration files: encoding, byte-order marks, CRLF, duplicate keys, bounds, approved paths and backup integrity. Digest mismatches detected at validation block edits and rollback. Close the game and other editors; unrelated writers are not locked out.
 - UI handlers: an isolated sample passes through preview, cancellation, confirmed application and exact restoration. Selecting another game drops the previous plan.
 - Telemetry: the PresentMon v1 format, distinct PIDs and swapchains, rolling FPS, 1% and 0.1% lows, stale signals, and refusal to start an unrecognized tool. The example recording is explicitly synthetic.
 - Test power backend: interleaved instances, external conflicts and restoring only the plan owned by the closing instance. No test changed a real Windows power scheme.
 - CLI: version, help, import diagnostics and CSV analysis were exercised from a path containing spaces and non-ASCII characters.
+- Signal presentation: the dashboard and capture page graph measured samples only. Paused and stale views show no numeric frame data; recording and live paths are labeled separately.
 - Localization: identical UTF-8 catalog keys and named placeholders; Windows/POSIX locale matching and fallback; language persistence; localized safety prompts; Unicode text transfer through Tcl without a display. Commercial profile IDs, native numeric values and config bytes are unaffected.
 
 ## Native Windows checks still open
@@ -16,6 +17,15 @@
 2. On the dashboard, open a sample profile and confirm the preview, cancel and rollback paths. Before testing an installed game, save its graphics settings in the game and close it. Confirm the full filename before applying.
 3. For a windowed game, choose its PID and an official PresentMon Console x64 build. Verify live ETW sampling, correct units, hotkeys, overlay click-through and focus. System policy, the game's renderer and anti-cheat rules can affect results.
 4. Compare device inventory and sensor values with Windows and the hardware vendor's tools. Missing sensors are normal; FramePreset does not install a driver.
-5. To test power recovery, record the starting plan, switch to another existing one, and restore it. An external change after switching must not be overwritten.
+5. Run the exact source's optional native HUD test in an isolated interactive Windows session, with both test windows owned by FramePreset:
+
+   ```powershell
+   $env:FRAMEPRESET_NATIVE_HUD_TEST="1"
+   python -B -m unittest tests.test_overlay.NativeHudTests -v
+   Remove-Item Env:FRAMEPRESET_NATIVE_HUD_TEST
+   ```
+
+   It checks focus and window hit testing without sending mouse input, starting a game or registering global shortcuts. The built-in GUI smoke also opens the actual HUD and verifies that pause and CSV replay hide a controlled synthetic trace.
+6. To test power recovery, record the starting plan, switch to another existing one, and restore it. An external change after switching must not be overwritten.
 
 The portable suite and CLI passed on Linux. A desktop window, live Windows hardware and a real game were not available during that check. The source ZIP is not a prebuilt Windows application. The optional runtime packager's validation and layout checks were tested with controlled archives; a complete standalone build has not yet been run on Windows.

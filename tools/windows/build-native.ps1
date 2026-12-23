@@ -7,6 +7,13 @@ if (-not $IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::OSA
     throw 'Build on an x64 Windows host with PowerShell 7 or later.'
 }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$appUninstallId = '{ACE78D58-7184-4B6D-B71B-B731D376FD99}_is1'
+foreach ($location in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+    if (Test-Path -LiteralPath (Join-Path $location $appUninstallId)) {
+        throw 'FramePreset is already installed on this build account. Use a disposable build host.'
+    }
+}
 $output = [System.IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Choose a new output directory; an earlier build will not be overwritten.' }
 
@@ -31,7 +38,10 @@ function Start-Bounded([string]$File, [string[]]$Arguments, [string]$Directory, 
 }
 function Get-VerifiedDownload([string]$Url, [string]$Path, [string]$Sha, [long]$Maximum, [long]$ExpectedLength = 0) {
     # GitHub's HTTPS release download redirects to its asset service.
-    Invoke-WebRequest -Uri $Url -OutFile $Path -TimeoutSec 90 -MaximumRedirection 5
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    Invoke-Native $curl @('--proto','=https','--proto-redir','=https','--location','--max-redirs','5',
+        '--silent','--show-error','--fail','--connect-timeout','10','--max-time','90',
+        '--max-filesize',([string]$Maximum),'--output',$Path,$Url)
     $length = (Get-Item -LiteralPath $Path).Length
     if ($length -lt 1 -or $length -gt $Maximum -or ($ExpectedLength -and $length -ne $ExpectedLength)) {
         throw 'Download length does not match the release pin.'
@@ -128,7 +138,9 @@ try {
         $make += @('--add-data', 'aethertune/locales:aethertune/locales')
     }
     $icon = Join-Path $repo 'assets\framepreset.ico'
-    if (Test-Path -LiteralPath $icon -PathType Leaf) { $make += @('--icon',$icon) }
+    if (Test-Path -LiteralPath $icon -PathType Leaf) {
+        $make += @('--icon',$icon,'--add-data','assets/framepreset.ico:assets')
+    }
     $make += (Join-Path $PSScriptRoot 'desktop_entry.py')
     Invoke-Native $buildPython $make
     $bundle = Join-Path $stage 'FramePreset'
