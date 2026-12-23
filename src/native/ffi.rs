@@ -74,6 +74,7 @@ extern "system" {
     pub fn GetClientRect(w: HWND, rect: *mut RECT) -> i32;
     pub fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
     pub fn SetWindowTextW(w: HWND, label: *const u16) -> i32;
+    pub fn GetWindowTextW(w: HWND, label: *mut u16, max:i32)->i32;
     pub fn SendMessageW(w: HWND, msg: u32, a: usize, b: isize) -> isize;
     pub fn GetDpiForWindow(w: HWND) -> u32;
     pub fn GetDpiForSystem() -> u32;

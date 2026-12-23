@@ -3,8 +3,9 @@
 A separate native rewrite of FramePreset, not an update to the Python installer. This preview has no embedded browser, Python runtime or Cargo dependencies. Its Win32 interface uses ordinary keyboard-accessible controls and a small GDI HUD.
 
 - **Start overlay** opens an external, non-activating Windows panel with measured CPU and physical memory usage. It follows the active app's monitor while leaving the last position in place when FramePreset or the desktop has focus. It does not collect window captions, read application memory, or request elevation.
-- Missing samples are shown as dashes. This preview is system-only: it does not display FPS, benchmark games, change game settings or implement the Python application's configuration profiles.
-- The selector switches between English and Russian for the current session. Startup uses the first supported Windows display language; other locales fall back to English.
+- Live monitoring is system-only: missing values are shown as dashes. **Open CSV…** imports a local PresentMon v1 recording without starting a collector or changing the file. The recording screen labels FPS and frame times as historical and never sends them to the live HUD.
+- If a CSV includes several process IDs, enter the desired **CSV process ID** and choose **Apply PID**. Files being written, redirected locations and files over 64 MiB are not accepted. The preview does not edit game settings or supply the Python application's configuration profiles.
+- The selector switches among English, Russian, Spanish, Brazilian Portuguese, German, French, Simplified Chinese, Japanese, Turkish and Polish for the current session. Startup uses the first supported Windows display language; other locales fall back to English.
 - The copper startup pulse is decorative, lasts at most 400 ms and is skipped when Windows disables client-area animation. The window and controls are ready without it.
 - Protected or exclusive fullscreen surfaces may not display an external overlay.
 
@@ -24,5 +25,7 @@ if ($p.ExitCode) { throw "GUI smoke failed: $($p.ExitCode)" }
 The smoke opens the real window and runs the normal overlay command. It checks layered/no-activate/transparent style bits, observable RAM, and closes both windows. It does not launch a game, capture FPS, enable a service, or use real keystrokes. For an independent focus test in an isolated Windows session, --foreground-smoke PID_A PID_B requires two caller-owned fixture windows to become foreground in that order. It reads no titles, writes no report, and exits nonzero after a bounded timeout.
 
 On a non-Windows host, `cargo test --offline` and `cargo run --offline -- --self-test` exercise layout, animation, CPU/RAM arithmetic and monitor placement. `cargo check --offline --release --target x86_64-pc-windows-gnu` also validates the Win32 source against the installed target. This does not substitute for native execution.
+
+For an offline parser/chart check, run --csv-self-test. On Windows, --csv-gui-smoke <absolute-path-to-examples/synthetic-frames.csv> exercises the same local-file validation, worker and native recording renderer without opening the modal picker. The example is synthetic.
 
 See [parity and measurement gates](docs/PARITY.md). FramePreset's code and original assets are under the [MIT License](LICENSE).

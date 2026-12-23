@@ -1,0 +1,11 @@
+ProcessID,SwapChainAddress,TimeInSeconds,msBetweenPresents,msUntilRenderComplete
+42,0xABC,0.010,10.0,7.0
+42,0xABC,0.024,14.0,8.0
+42,0xABC,0.048,24.0,12.0
+42,0xABC,0.060,12.0,7.7
+42,0xABC,0.071,11.0,6.1
+42,0xABC,0.104,33.0,21.0
+42,0xABC,0.114,10.0,5.9
+42,0xABC,0.129,15.0,9.0
+42,0xABC,0.143,14.0,8.3
+42,0xABC,0.163,20.0,13.0

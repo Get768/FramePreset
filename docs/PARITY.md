@@ -5,9 +5,9 @@ The Rust preview has a working dashboard and system-only external overlay. Do no
 | Gate | Native Rust preview | Acceptance before release |
 | --- | --- | --- |
 | Desktop UX and HUD | Dashboard, startup motion, one button, live foreground and system data | Native clean Windows launch, focus/click-through tests across two ordinary apps, secondary monitors and common DPI settings; keyboard-only and reduced motion |
-| Frame data | Not included | Verify capture with the official pinned optional PresentMon console collector; isolated start/stop, PID creation checks, stale handling, frame-time metrics and CSV replay |
+| Frame data | Read-only native CSV import and a historical frame-time chart. Live HUD is system-only. | Verify native picker, local-drive validation, file-lock behavior, encodings and multi-PID selection on Windows. Port and verify optional pinned live capture separately |
 | Profiles and backups | Not included; preview has no write tools | Port the same verified game/file allowlists, safe preview and explicit consent, immutable backup validation, conflict detection and restartable rollback. Retain no-elevation default and don't rewrite unknown/protected profiles |
-| Localization | English and Russian; ten locale IDs and autonyms; runtime switch for the session | Complete the remaining eight catalogs, named placeholders, saved locale and wide/CJK layouts |
+| Localization | Ten catalogs for dashboard, HUD and recording controls; runtime switch for the session | Persist explicit locale, localize future tools, and verify wide/CJK layouts on Windows |
 | Inventory and discovery | CPU/RAM only | Preserve bounded launcher/config read-only inspection; no generic disk scan, guessed sensors or claims of FPS improvement |
 | Packaging | Buildable standalone source | Run clean Windows installer/uninstaller checks; do not overwrite existing user backups or state |
 

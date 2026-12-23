@@ -1,0 +1,238 @@
+//! Native recording screen. Recorded measurements never reach the live HUD.
+use super::{csv_file::{self,LoadError},ffi::*,card,block,client,dpi,dp,logical,rect_pixels,text,utf16,with};
+use crate::{csv_model::{optional_pid,plot},design::{palette as p,Rect},frame_analysis::{Error,Snapshot,Status}};
+use std::{ptr::{null,null_mut},sync::mpsc::{self,Receiver,TryRecvError},thread};
+
+pub const OPEN:u16=103;
+pub const BACK:u16=104;
+pub const RETRY:u16=105;
+pub const PID:u16=106;
+pub const TIMER:usize=5;
+pub const DEADLINE:usize=6;
+
+#[derive(Default)]
+pub struct Pane {
+    controls: Option<Controls>,
+    visible:bool,
+    file:Option<String>,
+    result:Option<Result<Snapshot,LoadError>>,
+    pending:Option<Receiver<Result<Snapshot,LoadError>>>,
+    smoke:bool,
+}
+#[derive(Clone, Copy)]
+struct Controls { open:HWND, back:HWND, pid:HWND, retry:HWND }
+
+fn tr(en:&'static str,ru:&'static str)->&'static str {
+    let locale=with(|s|s.language).unwrap_or_default();
+    crate::i18n::recording(locale,en).unwrap_or(if locale==1 {ru}else{en})
+}
+
+pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
+    let make=|kind:&str,label:&str,id:u16,style:u32| CreateWindowExW(0,utf16(kind).as_ptr(),
+        utf16(label).as_ptr(),style,0,0,10,10,w,id as usize as Handle,instance,null_mut());
+    let c=Controls {
+        open:make("BUTTON",tr("Open CSV…","Открыть CSV…"),OPEN,0x5001_000B),
+        back:make("BUTTON",tr("Back to overview","Назад к обзору"),BACK,0x4001_000B),
+        pid:make("EDIT","",PID,0x4081_2080),
+        retry:make("BUTTON",tr("Apply PID","Выбрать PID"),RETRY,0x4001_000B),
+    };
+    if [c.open,c.back,c.pid,c.retry].iter().any(|h|h.is_null()) {
+        return Err("Could not create the recording controls.".into());
+    }
+    SendMessageW(c.pid,0x00C5,10,0); // EM_SETLIMITTEXT.
+    SendMessageW(c.pid,0x0030,GetStockObject(17) as usize,1); // WM_SETFONT.
+    with(|s|s.csv.controls=Some(c));
+    Ok(())
+}
+
+pub unsafe fn relabel(){
+    if let Some(c)=with(|s|s.csv.controls).flatten() {
+        for (h,label) in [(c.open,tr("Open CSV…","Открыть CSV…")),
+                           (c.back,tr("Back to overview","Назад к обзору")),
+                           (c.retry,tr("Apply PID","Выбрать PID"))] {
+            SetWindowTextW(h,utf16(label).as_ptr()); InvalidateRect(h,null(),0);
+        }
+    }
+}
+
+pub unsafe fn layout(w:HWND){
+    let Some((c,show,b,retry))=with(|s|s.csv.controls.map(|c|(c,s.csv.visible,s.button,s.csv.file.is_some()))).flatten() else{return;};
+    let l=logical(w);
+    let r=l.hero;
+    let x=l.main.x+14;
+    let top=l.main.y+82;
+    let mv=|hwnd:HWND,x:i32,y:i32,width:i32,height:i32| SetWindowPos(hwnd,null_mut(),
+        dp(w,x),dp(w,y),dp(w,width),dp(w,height),0x14);
+    if show {
+        mv(c.open,x,top,142,36); mv(c.back,x+153,top,170,36);
+        mv(c.pid,x+165,top+53,84,28); mv(c.retry,x+261,top+49,120,36);
+    } else {
+        mv(c.open,r.x+222,r.y+112,145,40);
+    }
+    for (h,show) in [(b,!show),(c.open,true),(c.back,show),(c.pid,show),(c.retry,show&&retry)] {
+        if !h.is_null() {ShowWindow(h,if show{5}else{0});}
+    }
+}
+pub fn visible()->bool {with(|s|s.csv.visible).unwrap_or(false)}
+
+fn error_text(kind:&LoadError)->&'static str {
+    match kind {
+        LoadError::Location=>tr("Choose a local .csv file, not a shortcut or redirected location.",
+                                "Выберите локальный файл .csv без ярлыков и перенаправлений."),
+        LoadError::Unreadable=>tr("Cannot open the CSV. Close any program writing to it and try again.",
+                                  "Не удалось открыть CSV. Закройте программу, которая пишет в файл, и повторите."),
+        LoadError::TooLarge|LoadError::Parser(Error::LimitBytes)=>tr("CSV exceeds the 64 MiB limit.",
+                                                                    "Размер CSV превышает 64 МиБ."),
+        LoadError::Parser(Error::MultiplePids)=>tr("Several processes are recorded. Enter a PID and choose Apply PID.",
+                                                    "В записи несколько процессов. Введите PID и нажмите «Выбрать PID»."),
+        LoadError::Parser(Error::InvalidPid)=>tr("Enter a positive process ID or leave it blank.",
+                                                 "Введите положительный PID или оставьте поле пустым."),
+        LoadError::Parser(Error::InvalidHeader)=>tr("Expected a PresentMon CSV with v1 metrics.",
+                                                    "Нужен CSV от PresentMon с метриками v1."),
+        LoadError::Parser(Error::NoValidIntervals)=>tr("No valid frame intervals for the selected process.",
+                                                       "Для выбранного процесса нет подходящих интервалов кадра."),
+        LoadError::Parser(_)=>tr("Unsupported or damaged CSV recording.","Формат CSV не поддерживается или файл повреждён."),
+    }
+}
+
+unsafe fn pid()->Result<Option<u32>,LoadError>{
+    let handle=with(|s|s.csv.controls.map(|c|c.pid)).flatten().unwrap_or(null_mut());
+    if handle.is_null(){return Ok(None);}
+    let mut buffer=[0u16;16];
+    let len=super::GetWindowTextW(handle,buffer.as_mut_ptr(),buffer.len() as i32);
+    optional_pid(&String::from_utf16_lossy(&buffer[..len.max(0) as usize]))
+        .map_err(|_|LoadError::Parser(Error::InvalidPid))
+}
+
+pub unsafe fn command(w:HWND,command:u16){
+    if command==BACK {
+        with(|s|s.csv.visible=false);
+        super::layout_control(w); InvalidateRect(w,null(),0); return;
+    }
+    if with(|s|s.csv.pending.is_some()).unwrap_or_default(){return;}
+    let selected=if command==RETRY {
+        Ok(with(|s|s.csv.file.clone()).flatten())
+    } else {
+        csv_file::pick(w,tr("Open a PresentMon CSV","Открыть CSV от PresentMon"))
+    };
+    match selected {
+        Ok(Some(file))=>match pid(){
+            Ok(filter)=>start(w,file,filter,false),
+            Err(error)=>{
+                with(|s|s.csv.file=Some(file));
+                show_error(w,error);
+            }
+        },
+        Ok(None)=>{},
+        Err(error)=>show_error(w,error),
+    }
+}
+unsafe fn show_error(w:HWND,error:LoadError) {
+    with(|s|{s.csv.visible=true;s.csv.result=Some(Err(error));});
+    super::layout_control(w); InvalidateRect(w,null(),0);
+}
+
+pub unsafe fn start(w:HWND,file:String,filter:Option<u32>,smoke:bool) {
+    let (tx,rx)=mpsc::channel();
+    let input=file.clone();
+    if thread::Builder::new().name("framepreset-recording".into()).spawn(move||{
+        let result=csv_file::load(&input,filter);
+        let _=tx.send(result);
+    }).is_err() || SetTimer(w,TIMER,80,null_mut())==0 {
+        if smoke { fail_smoke(w); }else{show_error(w,LoadError::Unreadable);}
+        return;
+    }
+    with(|s|{s.csv.pending=Some(rx); s.csv.visible=true;s.csv.result=None;s.csv.file=Some(file);s.csv.smoke=smoke;});
+    if smoke && SetTimer(w,DEADLINE,15000,null_mut())==0 {fail_smoke(w);return;}
+    super::layout_control(w); InvalidateRect(w,null(),0);
+}
+
+pub unsafe fn poll(w:HWND) {
+    let finished=with(|s|{
+        let result=match s.csv.pending.as_ref()?.try_recv(){
+            Ok(r)=>r,Err(TryRecvError::Empty)=>return None,Err(TryRecvError::Disconnected)=>Err(LoadError::Unreadable),
+        };
+        s.csv.pending=None;
+        let passed=s.csv.smoke&&result.as_ref().is_ok_and(|r|r.status==Status::Offline && r.history_ms.len()>=2);
+        s.csv.result=Some(result);
+        Some((s.csv.smoke,passed))
+    }).flatten();
+    if let Some((smoke,passed))=finished {
+        KillTimer(w,TIMER);
+        super::layout_control(w); InvalidateRect(w,null(),0);
+        if smoke {
+            KillTimer(w,DEADLINE);
+            UpdateWindow(w); // The normal recording UI paints the imported data.
+            if passed {DestroyWindow(w);}else{fail_smoke(w);}
+        }
+    }
+}
+
+pub unsafe fn fail_smoke(w:HWND){
+    with(|s|s.error=Some("Local CSV recording smoke failed.".into()));
+    KillTimer(w,TIMER);KillTimer(w,DEADLINE);DestroyWindow(w);
+}
+
+pub fn label(id:u16)->&'static str {
+    match id {OPEN=>tr("Open CSV…","Открыть CSV…"),BACK=>tr("Back to overview","Назад к обзору"),
+              RETRY=>tr("Apply PID","Выбрать PID"),_=>""}
+}
+fn metric(value:Option<f64>)->String {value.map_or_else(||"—".into(),|x|format!("{x:.1}"))}
+
+pub unsafe fn paint(w:HWND,dc:HDC){
+    let l=logical(w);let d=dpi(w);let client=client(w);let x=l.main.x+14;let y=l.main.y;
+    let width=(l.main.w-28).max(10);
+    text(dc,Rect::new(x,y+3,width,32),d,tr("CSV recording","Запись CSV"),26,true,p::TEXT,false);
+    text(dc,Rect::new(x,y+39,width,26),d,tr("Recorded frames, not live FPS","Записанные кадры, не текущий FPS"),13,false,p::WARN,false);
+    text(dc,Rect::new(x,y+135,159,27),d,tr("CSV process ID (optional)","PID в CSV (необязательно)"),12,false,p::MUTED,false);
+    let data=with(|s|s.csv.result.as_ref().map(|r| match r {
+        Ok(sample)=>Ok(sample.clone()),Err(e)=>Err(match e {
+            LoadError::Location=>LoadError::Location,
+            LoadError::Unreadable=>LoadError::Unreadable,
+            LoadError::TooLarge=>LoadError::TooLarge,
+            LoadError::Parser(Error::MultiplePids)=>LoadError::Parser(Error::MultiplePids),
+            LoadError::Parser(Error::InvalidPid)=>LoadError::Parser(Error::InvalidPid),
+            LoadError::Parser(Error::InvalidHeader)=>LoadError::Parser(Error::InvalidHeader),
+            LoadError::Parser(Error::NoValidIntervals)=>LoadError::Parser(Error::NoValidIntervals),
+            LoadError::Parser(Error::LimitBytes)=>LoadError::TooLarge,
+            LoadError::Parser(_)=>LoadError::Parser(Error::InvalidRecord),
+        })
+    })).flatten();
+    let content=Rect::new(x,y+176,width,92);
+    card(dc,content,d,p::PANEL,12);
+    match data {
+        None=>text(dc,Rect::new(x+10,y+185,width-20,28),d,tr("Reading local CSV…","Чтение локального CSV…"),15,false,p::MUTED,false),
+        Some(Err(error))=>text(dc,Rect::new(x+10,y+185,width-20,31),d,error_text(&error),14,false,p::ERROR,false),
+        Some(Ok(s))=>{
+            let labels=[("FPS",s.fps),(tr("Average","Средний"),s.avg_fps),("1% low",s.low_1),("0.1% low",s.low_01)];
+            for (i,(caption,n)) in labels.into_iter().enumerate() {
+                let col=width/4;let left=x+10+i as i32*col;
+                text(dc,Rect::new(left,y+185,col-12,32),d,&metric(n),23,true,p::TEXT,false);
+                text(dc,Rect::new(left,y+219,col-12,24),d,caption,12,false,p::MUTED,false);
+            }
+            text(dc,Rect::new(x,y+268,width,30),d,&format!("PID: {}    {}: {}    {}: {} ms",
+                s.pid.map_or_else(||"—".into(),|n|n.to_string()),tr("Samples","Измерения"),s.samples,
+                tr("Last frame","Последний кадр"),metric(s.frame_ms)),13,false,p::SUBTLE,false);
+            let visible_height=client.bottom*96/d as i32;
+            let height=(visible_height-y-335).clamp(35,110);
+            let chart=Rect::new(x+10,y+325,width-20,height);
+            card(dc,Rect::new(x,y+297,width,height+40),d,p::PANEL_INSET,12);
+            text(dc,Rect::new(x+10,y+299,width-20,23),d,tr("Frame time (ms)","Время кадра (мс)"),11,true,p::SUBTLE,false);
+            if let Some((points,ceiling))=plot(&s.history_ms,chart.w,chart.h) {
+                let grid=Rect::new(chart.x,chart.y+chart.h-1,chart.w,1);
+                block(dc,grid,d,p::BORDER);
+                let pen=CreatePen(0,dp(w,2).max(1),p::ACCENT.colorref());
+                if !pen.is_null(){
+                    let prev=SelectObject(dc,pen);
+                    if let Some((&(hx,hy),tail))=points.split_first(){
+                        let xy=|x:i32,y:i32|{let a=rect_pixels(Rect::new(chart.x+x,chart.y+y,1,1),d);(a.left,a.top)};
+                        let (hx,hy)=xy(hx,hy);MoveToEx(dc,hx,hy,null_mut());
+                        for &(x,y) in tail{let (px,py)=xy(x,y);LineTo(dc,px,py);}
+                    }
+                    if !prev.is_null(){SelectObject(dc,prev);}DeleteObject(pen);
+                }
+                text(dc,Rect::new(chart.right()-68,chart.y,65,21),d,&format!("{ceiling:.1} ms"),10,false,p::MUTED,true);
+            }
+        }
+    }
+}

@@ -71,7 +71,7 @@ function Read-DesktopPE([string]$File, [switch]$Installer) {
     })
     $table = [long](Get-U32 $bytes ($opt+120)); $size = Get-U32 $bytes ($opt+124)
     if ($table -eq 0 -or $size -lt 20) { throw 'Missing normal import table.' }
-    $allow = @('advapi32.dll','bcrypt.dll','bcryptprimitives.dll','comctl32.dll','crypt32.dll','dwmapi.dll','gdi32.dll',
+    $allow = @('advapi32.dll','bcrypt.dll','bcryptprimitives.dll','comctl32.dll','comdlg32.dll','crypt32.dll','dwmapi.dll','gdi32.dll',
         'imm32.dll','kernel32.dll','kernelbase.dll','ntdll.dll','ole32.dll','oleaut32.dll','psapi.dll','rpcrt4.dll','sechost.dll',
         'shell32.dll','shlwapi.dll','user32.dll','userenv.dll','uxtheme.dll','version.dll','winmm.dll','ws2_32.dll')
     $terminated = $false
@@ -93,18 +93,51 @@ function Read-DesktopPE([string]$File, [switch]$Installer) {
     }
     return @($imports | Sort-Object -Unique)
 }
-function Test-Smoke([string]$App) {
+function Test-Smoke([string]$App,[version]$ReleaseVersion) {
     $imports = @(Read-DesktopPE $App)
     [void](Start-Bounded $App @('--self-test') $work 15)
     [void](Start-Bounded $App @('--gui-smoke') $work 40)
     $languages = @()
     if ($RequireForegroundAcceptance) {
-        $languages = @('en-US','ru')
+        $languages = if ($ReleaseVersion -ge [version]'0.1.3') {
+            @('en-US','ru','es','pt-BR','de','fr','zh-Hans','ja','tr','pl')
+        } else { @('en-US','ru') }
         foreach ($language in $languages) {
             [void](Start-Bounded $App @('--gui-smoke','--language',$language) $work 40)
         }
     }
     return [ordered]@{status='passed'; nativeWindow=$true; nativeHud='system-only'; selfTestPassed=$true; dllImports=$imports; explicitLanguageSmokes=$languages}
+}
+
+function New-ReviewedCsvSmokeFixture([string]$Source, [string]$Directory) {
+    $expected='737055cd9c5384453fc675ebde7530c94bf7342f6726631e9bfdf6b8228dde32'
+    $file=Get-Item -LiteralPath $Source
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $file.Length -lt 324 -or $file.Length -gt 335) { throw 'Unexpected synthetic CSV fixture type or size.' }
+    # Git on Windows can expand LF to CRLF. Normalize only that checkout conversion, then pin exact input bytes.
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Source)).Replace("`r`n","`n"))
+    $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    if ($bytes.Length -ne 324 -or $sha -ne $expected) { throw 'The reviewed synthetic CSV SHA-256 did not match.' }
+    $folder=Join-Path $Directory 'Offline CSV acceptance'
+    [void][IO.Directory]::CreateDirectory($folder)
+    $path=Join-Path $folder 'Synthetic frame intervals.csv'
+    if (Test-Path -LiteralPath $path) { throw 'Refusing to overwrite an existing CSV test input.' }
+    [IO.File]::WriteAllBytes($path,$bytes)
+    $missing=Join-Path $folder 'Missing fixture negative control.csv'
+    return [ordered]@{path=$path; sha256=$expected; bytes=$bytes.Length; missing=$missing}
+}
+function Invoke-OfflineCsvSmoke([string]$App, $Proof, $Fixture, [string]$Directory, [switch]$CheckMissing) {
+    if ($Proof.dllImports -notcontains 'comdlg32.dll') { throw 'Native app is missing its expected Windows CSV picker import.' }
+    if ((Read-Sha $Fixture.path) -ne $Fixture.sha256) { throw 'The staged CSV fixture unexpectedly changed.' }
+    [void](Start-Bounded $App @('--csv-gui-smoke',$Fixture.path) $Directory 30)
+    if ((Read-Sha $Fixture.path) -ne $Fixture.sha256) { throw 'The CSV import modified its read-only fixture.' }
+    if ($CheckMissing) {
+        if (Test-Path -LiteralPath $Fixture.missing) { throw 'The CSV negative-control path must not exist.' }
+        [void](Start-Bounded $App @('--csv-gui-smoke',$Fixture.missing) $Directory 30 @(3))
+        if (Test-Path -LiteralPath $Fixture.missing) { throw 'The CSV import unexpectedly created the missing fixture.' }
+    }
+    return [ordered]@{status='passed'; nativeRecordedDataRoute=$true; missingFileCheck=$(if ($CheckMissing) {'passed'} else {'not-run'})}
 }
 
 $target = 'x86_64-pc-windows-msvc'; $pin = '1.85.1-' + $target
@@ -143,6 +176,11 @@ try {
     }
     $version = $metadata.packages[0].version
     if ($version -notmatch '^\d{1,2}\.\d{1,2}\.\d{1,3}$') { throw 'Expected a three-part numeric version.' }
+    $csvFixture=$null
+    $csvProof=[ordered]@{status='not-applicable'; liveCaptureTested=$false; modalPickerTested=$false}
+    if ([version]$version -ge [version]'0.1.2') {
+        $csvFixture=New-ReviewedCsvSmokeFixture (Join-Path $repo 'examples\synthetic-frames.csv') $work
+    }
     Invoke-Checked $rustup @('run',$pin,'cargo','fetch','--locked','--target',$target)
     $env:CARGO_NET_OFFLINE = 'true'
     Invoke-Checked $rustup @('run',$pin,'cargo','test','--target',$target,'--locked','--offline','--jobs','2')
@@ -196,7 +234,7 @@ try {
         Set-Content -LiteralPath $file -Value "Keep $folder data" -Encoding utf8 -NoNewline
         $canaries[$file] = Read-Sha $file
     }
-    $portableApp = Join-Path $portableRoot 'FramePreset.exe'; $portableProof = Test-Smoke $portableApp
+    $portableApp = Join-Path $portableRoot 'FramePreset.exe'; $portableProof = Test-Smoke $portableApp ([version]$version)
     $focus = [ordered]@{status='not-requested'; reason='The selected crate version has no reviewed foreground test hook.'}
     if ($RequireForegroundAcceptance) {
         $focusFile = Join-Path $work 'foreground-acceptance.json'
@@ -215,7 +253,15 @@ try {
     if (Test-Path -LiteralPath $shortcut) { throw 'A preview shortcut is already present.' }
     [void](Start-Bounded $setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$install","/LOG=$(Join-Path $work 'install.log')") $work 90)
     Test-Payload $install
-    $installedApp = Join-Path $install 'FramePreset.exe'; $installedProof = Test-Smoke $installedApp
+    $installedApp = Join-Path $install 'FramePreset.exe'; $installedProof = Test-Smoke $installedApp ([version]$version)
+    if ($null -ne $csvFixture) {
+        $csvProof=[ordered]@{
+            status='passed'; fixture='examples/synthetic-frames.csv'; fixtureBytes=$csvFixture.bytes; fixtureSha256=$csvFixture.sha256
+            portable=Invoke-OfflineCsvSmoke $portableApp $portableProof $csvFixture $work -CheckMissing
+            installed=Invoke-OfflineCsvSmoke $installedApp $installedProof $csvFixture $work
+            liveCaptureTested=$false; modalPickerTested=$false
+        }
+    }
     if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf) -or -not (Test-Registered)) { throw 'Missing current-user shortcut or uninstall registration.' }
     $shell = New-Object -ComObject WScript.Shell
     if ($shell.CreateShortcut($shortcut).TargetPath -ne $installedApp) { throw 'The installed shortcut has an unexpected target.' }
@@ -234,6 +280,7 @@ try {
         portable=$portableProof; installed=$installedProof; perUserRegistrationAndShortcut=$true
         uninstallRemovedApplication=$true; baselineAndPreviewAppDataCanariesPreserved=$true
         nativeForegroundTargetSwitching=$focus; liveCaptureTested=$false; realGameFilesTested=$false
+        offlineCsvAcceptance=$csvProof
         baselinePerformanceComparison='not-run-by-this-build'; noClaimOfFeatureParity=$true
     }
     $receiptPath = Join-Path $deliverables 'build-receipt.json'; $sums = Join-Path $deliverables 'SHA256SUMS.txt'
