@@ -1,0 +1,69 @@
+name: Qualify SuperTuxKart preview on Windows
+
+on:
+  push:
+    branches: [stk-profile-wip]
+    paths:
+      - '.github/workflows/test-stk-preview-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-stk-preview-windows
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/stk-profile-wip' && contains(github.event.head_commit.message, '[qualify-stk-preview]')
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: experiments/supertuxkart
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run archive and XML preview checks
+        shell: pwsh
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m unittest -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Read a Unicode profile copy without changing it
+        shell: python
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from stk15_preview import preview
+          from test_stk15_preview import BASE, START
+
+          before = b"\xef\xbb\xbf" + BASE
+          with TemporaryDirectory(prefix="framepreset-stk-") as root:
+              profile = Path(root) / "\u0413\u043e\u043d\u043a\u0438 \u6771\u4eac"
+              profile.mkdir()
+              cfg = profile / "config.xml"
+              cfg.write_bytes(before)
+              snapshot = cfg.stat()
+              for preset, text in (("balanced", b"0.85"), ("performance", b"0.70")):
+                  old, proposed = preview(cfg.read_bytes(), preset)
+                  assert old == "1.000"
+                  assert proposed == before.replace(START, START.replace(b"1.000", text))
+              current = cfg.stat()
+              assert cfg.read_bytes() == before and list(profile.iterdir()) == [cfg]
+              assert (current.st_ino, current.st_size, current.st_mtime_ns) == (
+                  snapshot.st_ino, snapshot.st_size, snapshot.st_mtime_ns)
+              print("STK_SYNTHETIC_PROFILE_PASS")
+      - name: Test the Rust preview with locked dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --manifest-path preview-rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
