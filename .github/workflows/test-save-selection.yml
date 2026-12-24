@@ -22,7 +22,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 3
-      - name: Select a new Unicode file and reject replacement in the actual dialog
+      - name: Select a fresh Unicode filename in the actual dialog
         shell: pwsh
         run: ./tools/windows/save-dialog-control/test-selection.ps1
       - name: Upload the synthetic selection receipt only

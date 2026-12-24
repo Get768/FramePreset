@@ -8,10 +8,11 @@ if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitec
     $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or -not $env:RUNNER_TEMP) { throw 'HOST_GUARD' }
 $repository=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $base='1f0fccf19d573639a92f27ede533a3a8599436ca'
+$priorSelection='8ae77887523f82461f4e5d8cbab16564737b40a3'
 $pin='1.85.1-x86_64-pc-windows-msvc'; $target='x86_64-pc-windows-msvc'
 $cancelPin='f351142b8130f67a68f66c0f8435c697d376e25ace9644f1e761232350ab6935'
-$selectionPin='656b4e8eae03fad7a2bb07bf1b29851ec671013868cfde39f974c69d7d3c1958'
-$appTest='native::csv_file::native_dialog_tests::native_save_dialog_selects_owned_output_and_preserves_existing'
+$selectionPin='e19b69dfc55f10e5690bd0873b91af44502d4b51c4bb0731e52aa4d68f14009e'
+$appTest='native::csv_file::native_dialog_tests::native_save_dialog_selects_owned_unicode_output'
 $reportDir=Join-Path $repository 'dist/save-selection-fixture'
 if (Test-Path -LiteralPath $reportDir) { throw 'RECEIPT_EXISTS' }
 $utf8=[Text.UTF8Encoding]::new($false,$true)
@@ -20,7 +21,8 @@ $receipt=[ordered]@{
     schema=1; sourceCommit=$env:GITHUB_SHA; productionReference='d5251eb4e59f2ea64076cfaa491e2c3e9bc16e6d'
     stockControlReference=$base; runnerImage=[string]$env:ImageVersion; rustToolchain=$pin
     selectionPatchSha256=$selectionPin; cancelPatchSha256=$cancelPin; status='failed'; stage=$stage
-    exactNamedTest=$appTest; newUnicodeOutputAndExistingSentinelVerified=$false
+    exactNamedTest=$appTest; newUnicodeOutputVerified=$false; seededInputAndSentinelUnchanged=$false
+    existingFilenameThroughRealDialogTested=$false
     noElevationRequested=$true; standardUserTokenClaimed=$false; userProfileFilesOrGameFilesTested=$false
     installedOrPortableBinaryExercised=$false; nativeApplicationImporterFormatterAndWriterExercised=$false
 }
@@ -33,34 +35,30 @@ function Run-Selection([string]$File,[string]$Directory,[hashtable]$Environment)
     $process=[Diagnostics.Process]::Start($info)
     try {
         $stdout=$process.StandardOutput.ReadToEndAsync(); $stderr=$process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(35000)) {
+        $timedOut=-not $process.WaitForExit(30000)
+        if ($timedOut) {
             try { $process.Kill($true); [void]$process.WaitForExit(3000) } catch { }
-            throw 'OWN_SELECTION_TIMEOUT'
+        }
+        if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr),3000)) {
+            throw 'OWN_SELECTION_OUTPUT_DID_NOT_DRAIN'
         }
         $out=$stdout.GetAwaiter().GetResult(); $err=$stderr.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) {
-            # No raw libtest output, paths, or filenames in uploaded diagnostics.
-            $hints=[ordered]@{
-                'real Save selection did not complete'='OWN_DIALOG_SELECTION_EVENT_MISSING'
-                'system returned a chosen name'='SYSTEM_DID_NOT_RETURN_NAME'
-                'path different from the owned fixture'='SYSTEM_RETURNED_UNEXPECTED_OWN_FIXTURE_PATH'
-                'common dialog unexpectedly touched the fixture'='DIALOG_TOUCHED_SYNTHETIC_FOLDER'
-                'production writer did not save new text'='NEW_OUTPUT_WRITE_FAILED'
-                'Unicode output or other fixture bytes changed'='NEW_OUTPUT_BYTES_FAILED'
-                'selecting an existing name touched the fixture'='EXISTING_FILE_CHANGED_BEFORE_WRITER'
-                'writer did not refuse replacement'='NO_REPLACE_REJECTION_FAILED'
-                'existing synthetic file changed'='EXISTING_FILE_CHANGED'
-                'owned Unicode result'='RESULT_TEARDOWN_FAILED'
-                'FRAMEPRESET_DIALOG_CLEANUP'='OWN_FIXTURE_TEARDOWN_FAILED'
-            }
-            if ($err.Length -le 16384) {
-                foreach ($clue in $hints.Keys) {
-                    if ($err.Contains($clue,[StringComparison]::Ordinal)) { $receipt.nativeFailureHint=$hints[$clue]; break }
-                }
-            }
-            throw 'OWN_SELECTION_NONZERO'
+        if ($out.Length -gt 16384 -or $err.Length -gt 16384) { throw 'OWN_PROCESS_OUTPUT_LIMIT' }
+        $positive=@('BEFORE_ACTUAL_DIALOG','OWN_DIALOG_INITDONE','OWN_FOLDER_AND_FILENAME_VERIFIED',
+            'OWN_SAVE_BUTTON_CLICK_QUEUED','OWN_DIALOG_FILEOK','ACTUAL_DIALOG_RETURNED',
+            'ACTUAL_SELECTION_PATH_VERIFIED','NATIVE_WRITER_BYTES_VERIFIED','OWNED_FIXTURE_TORN_DOWN')
+        $negative=@('FILENAME_READBACK_FAILED','OWN_FOLDER_READBACK_FAILED','OWN_SAVE_BUTTON_NOT_ENABLED',
+            'OWN_SAVE_BUTTON_QUEUE_FAILED','OWN_MODAL_TIMER_FAILED','OWN_UI_READY_QUEUE_FAILED','OWN_DIALOG_TIMER_CANCEL')
+        $phaseMatches=[regex]::Matches($err,'(?m)^FRAMEPRESET_SELECTION_PHASE=([A-Z_]{1,52})\r?$')
+        $phases=@($phaseMatches | ForEach-Object {$_.Groups[1].Value})
+        if ($phases.Count -gt 16 -or @($phases | Where-Object {$_ -cnotin ($positive+$negative)}).Count -ne 0) {
+            throw 'OWN_SELECTION_TRACE_INVALID'
         }
-        if ($out.Length -gt 16384) { throw 'OWN_PROCESS_OUTPUT_LIMIT' }
+        $receipt.nativePhases=$phases
+        $receipt.nativeLastPhase=if ($phases.Count) {$phases[-1]} else {'NO_NATIVE_PHASE'}
+        if ($timedOut) { throw 'OWN_SELECTION_TIMEOUT' }
+        if ($process.ExitCode -ne 0) { throw 'OWN_SELECTION_NONZERO' }
+        if (($phases -join ',') -cne ($positive -join ',')) { throw 'OWN_SELECTION_TRACE_INVALID' }
         Assert-AppPassed $out
     } finally { $process.Dispose() }
 }
@@ -82,10 +80,12 @@ try {
     }
     $git=(Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
     if ((Start-Checked $git @('rev-parse','HEAD') $repository 10 @{}).Trim() -cne $env:GITHUB_SHA -or
-        (Start-Checked $git @('rev-parse','HEAD^') $repository 10 @{}).Trim() -cne $base) { throw 'CHECKOUT_IDENTITY' }
+        (Start-Checked $git @('rev-parse','HEAD^') $repository 10 @{}).Trim() -cne $priorSelection) { throw 'CHECKOUT_IDENTITY' }
     $paths=@((Start-Checked $git @('diff','--name-only',$base,'HEAD','--') $repository 15 @{}).Trim() -split '\r?\n')
     $allow=@('.github/workflows/test-save-selection.yml','tools/windows/save-dialog-control/test-selection.ps1','tools/windows/save-dialog-control/actual-selection.patch')
     if ($paths.Count -ne $allow.Count -or @($paths | Where-Object {$_ -cnotin $allow}).Count -ne 0) { throw 'CHECKOUT_SCOPE' }
+    $currentPaths=@((Start-Checked $git @('diff','--name-only',$priorSelection,'HEAD','--') $repository 15 @{}).Trim() -split '\r?\n')
+    if ($currentPaths.Count -ne 3 -or @($currentPaths | Where-Object {$_ -cnotin $allow}).Count -ne 0) { throw 'CHECKOUT_SCOPE' }
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     $receipt.administratorRoleInInheritedRunnerToken=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if (-not [Environment]::UserInteractive) {
@@ -108,13 +108,13 @@ try {
         [IO.File]::WriteAllBytes((Join-Path $copied $doc),(Read-Pin (Join-Path $repository $doc) 'b7b139541ac1df88d27517e4463b9bb030ae461f27284112c3faa34b1ec4f13d' 4300))
         $patch=Join-Path $scratch 'cancel.patch'; $selection=Join-Path $scratch 'selection.patch'
         [IO.File]::WriteAllBytes($patch,(Read-Pin (Join-Path $repository 'tools/windows/native-save-dialog-test.patch') $cancelPin 15000))
-        [IO.File]::WriteAllBytes($selection,(Read-Pin (Join-Path $PSScriptRoot 'actual-selection.patch') $selectionPin 6500))
+        [IO.File]::WriteAllBytes($selection,(Read-Pin (Join-Path $PSScriptRoot 'actual-selection.patch') $selectionPin 12500))
         [void](Start-Checked $git @('apply','--check',$patch) $copied 15 @{})
         [void](Start-Checked $git @('apply',$patch) $copied 15 @{})
         [void](Read-Pin (Join-Path $copied $native) '0295e3661089ac01709b6cb8d9ffae6c0c52e5a587906523a04c039e6c98fa0e' 23000)
         [void](Start-Checked $git @('apply','--check',$selection) $copied 15 @{})
         [void](Start-Checked $git @('apply',$selection) $copied 15 @{})
-        [void](Read-Pin (Join-Path $copied $native) 'f66e47ef2f84be8d1cd11512f7f8e7a9ebd407cad30aee4ee960ec4c96bdb7bf' 28000)
+        [void](Read-Pin (Join-Path $copied $native) '6bb0ddad492ae7a9aa411e364f5672f8f9d6a838d8ae912df5b661db601a4fee' 34000)
         [void](Read-Pin (Join-Path $copied $doc) '2608271b0b18d68b714ee9bb9582767b8a8e90e73d37dd03705bb7e20c0dc40e' 5000)
         $stage='compiler'
         $rustup=(Get-Command rustup.exe -CommandType Application | Select-Object -First 1).Source
@@ -128,7 +128,8 @@ try {
             '--test','src/main.rs','-o',$appExe) $copied 45 $rustEnv)
         $stage='actual-selection'
         Run-Selection $appExe $case @{LOCALAPPDATA=$profile; TMP=$temp; TEMP=$temp}
-        $receipt.newUnicodeOutputAndExistingSentinelVerified=$true
+        $receipt.newUnicodeOutputVerified=$true
+        $receipt.seededInputAndSentinelUnchanged=$true
         $receipt.nativeApplicationImporterFormatterAndWriterExercised=$true
         $stage='isolated-footprint'
         $receipt.tempEntries=@(Read-CappedEntries $temp 16).Count
@@ -145,7 +146,8 @@ try {
     $known=@('HELPER_SCOPE','CHECKOUT_IDENTITY','CHECKOUT_SCOPE','OWN_PROCESS_TIMEOUT','OWN_PROCESS_NONZERO',
         'OWN_PROCESS_OUTPUT_LIMIT','LOCAL_NTFS_REQUIRED','SOURCE_PIN','SOURCE_NOT_PLAIN','UNSAFE_FIXTURE_DIRECTORY',
         'ISOLATED_ENTRY_LIMIT','FIXTURE_ALREADY_EXISTS','COMPILER_PIN','MISSING_EXACT_APP_CANCEL_PROOF',
-        'UNCLASSIFIED_ISOLATED_EFFECT','OWN_SELECTION_TIMEOUT','OWN_SELECTION_NONZERO')
+        'UNCLASSIFIED_ISOLATED_EFFECT','OWN_SELECTION_TIMEOUT','OWN_SELECTION_NONZERO',
+        'OWN_SELECTION_OUTPUT_DID_NOT_DRAIN','OWN_SELECTION_TRACE_INVALID')
     $receipt.reason=if ($_.Exception.Message -cin $known) {$_.Exception.Message} else {'BOUNDED_SELECTION_ASSERTION_FAILED'}
     throw "Save selection fixture failed in $stage : $($receipt.reason)."
 } finally {

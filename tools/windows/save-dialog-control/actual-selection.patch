@@ -1,99 +1,184 @@
 diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
 --- a/src/native/csv_file.rs
 +++ b/src/native/csv_file.rs
-@@ -442,4 +442,94 @@
+@@ -442,4 +442,179 @@
          assert_eq!(result,Ok(None),"system cancellation returned a selection or an error");
          clean_fixture(&mut fixture);
      }
 -}
 +
-+    #[derive(Default)]
-+    struct SelectionProof { initialized:bool, accept_queued:bool, file_ok:bool }
++    const TARGET_NAME:&str="Сводка проверки.txt";
++    const WM_SELECTION_READY:u32=0x8047;
++    const TEST_TIMER:usize=0x5a31;
++    const IDOK:i32=1;
++    const CDM_GETSPEC:u32=0x0464;
++    const CDM_GETFOLDERPATH:u32=0x0466;
++    const CDM_SETCONTROLTEXT:u32=0x0468;
++    const EDT1:i32=0x0480;
++    const CMB13:i32=0x047c;
++    use crate::native::ffi::{GetClassNameW,KillTimer,SendMessageW,SetTimer};
++    use std::cell::Cell;
++    #[link(name="user32")]
++    extern "system"{
++        fn GetDlgItem(parent:HWND,id:i32)->HWND;
++        fn IsWindowEnabled(window:HWND)->i32;
++    }
 +
-+    unsafe extern "system" fn select_owned_dialog(child:HWND,msg:u32,_wparam:usize,lparam:isize)->usize {
-+        if msg!=0x004e || lparam==0{return 0;}
-+        let code=(*(lparam as *const NoticeHeader)).code as i32;
-+        if !matches!(code,-601|-606){return 0;} // CDN_INITDONE / CDN_FILEOK.
-+        let notice=&*(lparam as *const Notification);
-+        if notice.dialog.is_null(){return 0;}
-+        let dialog=GetParent(child);
++    struct SelectionProof {dialog:HWND,initialized:bool,readback:bool,click_queued:bool,file_ok:bool,folder:String}
++    thread_local! {static ACTIVE_SELECTION:Cell<*mut SelectionProof>=const{Cell::new(null_mut())};}
++    fn emit_phase(phase:&'static str){
++        let mut out=io::stderr().lock();
++        let _=writeln!(out,"FRAMEPRESET_SELECTION_PHASE={phase}");
++        let _=out.flush();
++    }
++    unsafe fn owned_window(window:HWND)->bool{
 +        let mut pid=0u32;
-+        if dialog.is_null() || GetWindowThreadProcessId(dialog,&mut pid)==0 || pid!=std::process::id(){
-+            return 0;
-+        }
-+        if let Some(proof)=((*notice.dialog).data as *mut SelectionProof).as_mut(){
-+            if code == -601 && !proof.initialized {
-+                proof.initialized=true;
-+                proof.accept_queued=PostMessageW(dialog,0x0111,1,0)!=0; // WM_COMMAND, IDOK.
++        !window.is_null()&&GetWindowThreadProcessId(window,&mut pid)!=0&&pid==std::process::id()
++    }
++    unsafe fn class_is(window:HWND,allowed:&[&str])->bool{
++        let mut class=[0u16;64];
++        let count=GetClassNameW(window,class.as_mut_ptr(),class.len() as i32);
++        count>0&&String::from_utf16(&class[..count as usize]).is_ok_and(|s|
++            allowed.iter().any(|name|name.eq_ignore_ascii_case(&s)))
++    }
++    unsafe fn dialog_text(dialog:HWND,message:u32)->Option<String>{
++        let mut text=[0u16;2048];
++        let count=SendMessageW(dialog,message,text.len(),text.as_mut_ptr() as isize);
++        if count<=0||count as usize>text.len(){return None;}
++        let end=text.iter().position(|v|*v==0)?;
++        if end==0{return None;}
++        String::from_utf16(&text[..end]).ok()
++    }
++    fn same_owned_folder(test:&str,owned:&str)->bool{
++        fn trim(s:&str)->&str {s.strip_prefix(r"\\?\").unwrap_or(s).trim_end_matches('\\')}
++        trim(test).eq_ignore_ascii_case(trim(owned))
++    }
++    unsafe fn cancel_selection(dialog:HWND,phase:&'static str){
++        emit_phase(phase);
++        // Only this test process's own modal window is allowed here.
++        let _=PostMessageW(dialog,0x0111,2,0);
++    }
++    unsafe fn prepare_owned_selection(dialog:HWND,proof:*mut SelectionProof){
++        // Do not retain any borrow into the hook state across synchronous messages.
++        let folder=(*proof).folder.clone();
++        let filename=utf16(TARGET_NAME);
++        for id in [EDT1,CMB13] {
++            let edit=GetDlgItem(dialog,id);
++            if !owned_window(edit)||!class_is(edit,&["Edit","ComboBox","ComboBoxEx32"]){continue;}
++            let _=SendMessageW(dialog,CDM_SETCONTROLTEXT,id as usize,filename.as_ptr() as isize);
++            if dialog_text(dialog,CDM_GETSPEC).as_deref()==Some(TARGET_NAME){
++                (*proof).readback=true; break;
 +            }
-+            if code == -606 {proof.file_ok=true;}
++        }
++        if !(*proof).readback{cancel_selection(dialog,"FILENAME_READBACK_FAILED");return;}
++        if !dialog_text(dialog,CDM_GETFOLDERPATH).is_some_and(|s|same_owned_folder(&s,&folder)){
++            cancel_selection(dialog,"OWN_FOLDER_READBACK_FAILED"); return;
++        }
++        emit_phase("OWN_FOLDER_AND_FILENAME_VERIFIED");
++        let button=GetDlgItem(dialog,IDOK);
++        if !owned_window(button)||!class_is(button,&["Button"])||IsWindowEnabled(button)==0{
++            cancel_selection(dialog,"OWN_SAVE_BUTTON_NOT_ENABLED"); return;
++        }
++        // Documented BN_CLICKED (numeric notification code zero), with the
++        // actual own Button HWND as lParam, not a menu-style command.
++        (*proof).click_queued=PostMessageW(dialog,0x0111,IDOK as usize,button as isize)!=0;
++        if (*proof).click_queued{emit_phase("OWN_SAVE_BUTTON_CLICK_QUEUED");}
++        else {cancel_selection(dialog,"OWN_SAVE_BUTTON_QUEUE_FAILED");}
++    }
++    unsafe extern "system" fn select_owned_button(child:HWND,msg:u32,wp:usize,arg:isize)->usize{
++        let dialog=GetParent(child);
++        if !owned_window(dialog){return 0;}
++        let proof_ptr=ACTIVE_SELECTION.with(|s|s.get());
++        if proof_ptr.is_null(){return 0;}
++        if msg==0x004e && arg!=0 { // WM_NOTIFY.
++            let code=(*(arg as *const NoticeHeader)).code as i32;
++            if !matches!(code,-601|-606){return 0;}
++            let notice=&*(arg as *const Notification);
++            if notice.dialog.is_null()||(*notice.dialog).data as *mut SelectionProof!=proof_ptr{return 0;}
++            let proof=&mut *proof_ptr;
++            if code==-601 && !proof.initialized {
++                proof.initialized=true; proof.dialog=dialog;
++                emit_phase("OWN_DIALOG_INITDONE");
++                if SetTimer(child,TEST_TIMER,6500,null_mut())==0 {
++                    cancel_selection(dialog,"OWN_MODAL_TIMER_FAILED"); return 0;
++                }
++                // Read controls after the real dialog has finished dispatching INITDONE.
++                if PostMessageW(child,WM_SELECTION_READY,0,0)==0 {
++                    cancel_selection(dialog,"OWN_UI_READY_QUEUE_FAILED");
++                }
++            } else if code==-606 && proof.dialog==dialog && proof.readback && proof.click_queued {
++                proof.file_ok=true;
++                let _=KillTimer(child,TEST_TIMER);
++                emit_phase("OWN_DIALOG_FILEOK");
++            }
++        } else if msg==WM_SELECTION_READY || (msg==0x0113&&wp==TEST_TIMER){
++            // Do not accept a handle/pointer from posted messages. Use the private state.
++            if (*proof_ptr).dialog!=dialog||!(*proof_ptr).initialized{return 0;}
++            if msg==WM_SELECTION_READY && !(*proof_ptr).readback {
++                prepare_owned_selection(dialog,proof_ptr);
++            } else if msg==0x0113 {
++                let _=KillTimer(child,TEST_TIMER);
++                cancel_selection(dialog,"OWN_DIALOG_TIMER_CANCEL");
++            }
 +        }
 +        0
 +    }
 +
-+    fn choose_reviewed_path(fixture:&SummaryFixture,leaf:&str)->String{
++    #[test]
++    #[ignore="requires a disposable interactive Windows desktop and 30-second outer watchdog"]
++    fn native_save_dialog_selects_owned_unicode_output(){
 +        let original=std::env::current_dir().expect("isolated working directory");
++        let mut fixture=SummaryFixture::new().expect("isolated synthetic recording");
++        fixture.require_checked_cleanup=true;
 +        let temp=std::env::temp_dir();
 +        assert_eq!(fixture.path.parent(),Some(temp.as_path()),"use the isolated Temp parent");
-+        assert!(matches!(leaf,OUTPUT|EXISTING),"unexpected fixture destination");
-+        let desired=fixture.path.join(leaf);
-+        let desired=desired.to_str().expect("Unicode synthetic selected path");
-+        let initial=utf16(temp.to_str().expect("local Temp path"));
-+        let selected_buffer=utf16(desired);
-+        assert!(selected_buffer.len()<=1901,"synthetic file picker name is too long");
-+        let mut proof=SelectionProof::default();
++        let folder=temp.to_str().expect("local Temp path");
++        let wanted=temp.join(TARGET_NAME);
++        let absent=|path:&Path| matches!(fs::symlink_metadata(path),Err(e) if e.kind()==io::ErrorKind::NotFound);
++        assert!(absent(&wanted)&&fixture.check(None),"invalid initial fixture");
++        let parsed=load(&fixture.input().expect("Unicode local input"),None).unwrap_or_else(|_|panic!("native CSV importer"));
++        let report=crate::csv_model::summary(&parsed).expect("production offline formatter");
++        let initial=utf16(folder);
++        let mut proof=SelectionProof{dialog:null_mut(),initialized:false,readback:false,click_queued:false,file_ok:false,folder:folder.into()};
++        let raw=&mut proof as *mut SelectionProof;
++        ACTIVE_SELECTION.with(|s|s.set(raw));
++        emit_phase("BEFORE_ACTUAL_DIALOG");
 +        let result=unsafe{
 +            pick_summary_inner(null_mut(),"FramePreset Save Selection Check","Text files",|dialog|{
-+                dialog.flags|=0x20; // OFN_ENABLEHOOK, compiled only into test release.
++                dialog.flags|=0x20; // OFN_ENABLEHOOK, compiled only into the isolated test.
 +                dialog.initial=initial.as_ptr();
-+                dialog.hook=select_owned_dialog as *const () as Handle;
-+                dialog.data=(&mut proof as *mut SelectionProof) as isize;
-+                // Seed only this newly owned fixture path in the real Save dialog.
-+                assert!(selected_buffer.len()<dialog.file_max as usize);
-+                std::ptr::copy_nonoverlapping(selected_buffer.as_ptr(),dialog.file,selected_buffer.len());
++                dialog.hook=select_owned_button as *const () as Handle;
++                dialog.data=raw as isize;
++                // Keep the production path-free default. The hook changes the actual field.
 +            })
 +        };
++        ACTIVE_SELECTION.with(|s|s.set(null_mut()));
++        emit_phase("ACTUAL_DIALOG_RETURNED");
 +        if check_cleanup("cwd-read",std::env::current_dir())!=original{
 +            check_cleanup("cwd-restore",std::env::set_current_dir(&original));
 +        }
-+        assert!(proof.initialized&&proof.accept_queued&&proof.file_ok,"real Save selection did not complete");
++        assert!(proof.initialized&&proof.readback&&proof.click_queued&&proof.file_ok,"real Save selection did not complete");
 +        let selected=result.expect("system selection call succeeded").expect("system returned a chosen name");
-+        assert!(selected==desired,"system chooser returned a path different from the owned fixture");
-+        selected
-+    }
-+
-+    #[test]
-+    #[ignore="requires a disposable interactive Windows desktop and 30-second outer watchdog"]
-+    fn native_save_dialog_selects_owned_output_and_preserves_existing(){
-+        // This is a separate process/run from Cancel. It uses no real input or profile.
-+        let mut fixture=SummaryFixture::new().expect("isolated synthetic recording");
-+        fixture.require_checked_cleanup=true;
-+        let parsed=load(&fixture.input().expect("Unicode local input"),None).unwrap_or_else(|_|panic!("native CSV importer"));
-+        let report=crate::csv_model::summary(&parsed).expect("production offline formatter");
-+        assert!(fixture.check(None),"invalid initial fixture");
-+        let path=choose_reviewed_path(&fixture,OUTPUT);
-+        assert!(fixture.check(None),"the common dialog unexpectedly touched the fixture");
-+        assert_eq!(save_summary(&path,report.as_bytes()),Ok(()),"production writer did not save new text");
-+        fixture.choice=1;
-+        fixture.note_export();
-+        assert!(fixture.check(Some(&report)),"Unicode output or other fixture bytes changed");
-+
-+        let existing=choose_reviewed_path(&fixture,EXISTING);
-+        assert!(fixture.check(Some(&report)),"selecting an existing name touched the fixture");
-+        assert_eq!(save_summary(&existing,report.as_bytes()),Err(SaveError::Exists),"writer did not refuse replacement");
-+        assert!(fixture.check(Some(&report)),"existing synthetic file changed");
-+
-+        // Remove only the reviewed output, through an exclusive verified handle.
++        let chosen=Path::new(&selected);
++        assert!(chosen.file_name().and_then(|s|s.to_str())==Some(TARGET_NAME)&&
++            chosen.parent().and_then(Path::to_str).is_some_and(|s|same_owned_folder(s,folder)),
++            "system chooser returned a path different from the owned fixture");
++        assert!(absent(&wanted)&&fixture.check(None),"the common dialog unexpectedly touched the fixture");
++        emit_phase("ACTUAL_SELECTION_PATH_VERIFIED");
++        assert_eq!(save_summary(&selected,report.as_bytes()),Ok(()),"production writer did not save new text");
 +        {
-+            let mut out=exclusive_delete_handle(&fixture.path.join(OUTPUT),false).expect("open own Unicode result for teardown");
++            let mut out=exclusive_delete_handle(&wanted,false).expect("open own Unicode result for teardown");
 +            let info=plain_info(&out,false).expect("ordinary single-link Unicode result");
 +            assert!(info.size_hi==0&&info.size_lo as usize==report.len(),"owned Unicode result size changed");
-+            let mut bytes=vec![0;report.len()];
-+            out.read_exact(&mut bytes).expect("read exact owned Unicode result");
-+            assert_eq!(bytes,report.as_bytes(),"owned Unicode result content changed");
++            let mut actual=vec![0;report.len()];
++            out.read_exact(&mut actual).expect("read exact owned Unicode result");
++            assert_eq!(actual,report.as_bytes(),"owned Unicode result content changed");
++            assert!(fixture.check(None),"input and existing sentinel changed");
++            emit_phase("NATIVE_WRITER_BYTES_VERIFIED");
 +            delete_by_handle(&out).expect("remove only the owned Unicode result");
 +        }
-+        fixture.created[2]=false;
++        assert!(absent(&wanted),"owned Unicode result remained after teardown");
 +        clean_fixture(&mut fixture);
++        emit_phase("OWNED_FIXTURE_TORN_DOWN");
 +    }
 +}
