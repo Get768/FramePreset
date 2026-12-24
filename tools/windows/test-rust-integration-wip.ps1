@@ -31,7 +31,12 @@ $report = Join-Path $work 'foreground-receipt.json'
 $target = 'x86_64-pc-windows-msvc'
 $pin = '1.85.1-' + $target
 $appTree = '73461948e7641124800223fba7274eb1d827b260'
-$parent = '7cfc34e0c2f389cffbcd8a25c6bd3037140cdae2'
+$base = '7cfc34e0c2f389cffbcd8a25c6bd3037140cdae2'
+$baseTree = 'aa24a858ceb8234e67f204102f68871c2e35b56d'
+$first = 'dfe16a8f77e754b3c821bb38e3be566f59ce1cba'
+$firstTree = 'a6ff5f683d0427c8257058dde52c2c02cabb3992'
+$rawFix = '85a43567324e3341371ca7271ed75e17d0169331'
+$rawFixTree = '60ef90c9da260928d496f50db8ba962c818b5635'
 $baseDriverBlob = 'c3d5cd524606d8bdd1dc6241d43cbde4a84e7a8e'
 $receipt = [ordered]@{
     schema = 1; status = 'failed'; code = 'PREPARE'; commit = $head; app_source_tree = $appTree
@@ -47,12 +52,43 @@ $receipt = [ordered]@{
     no_global_input = $true; no_elevation_requested = $true
 }
 function Confirm-ExactAppTree {
-    $expectedParent = (git rev-parse 'HEAD^').Trim()
-    if ($LASTEXITCODE -ne 0 -or $expectedParent -cne $parent) { throw 'Unexpected app source parent.' }
-    $parentDriver = (git rev-parse 'HEAD^:tools/windows/foreground-acceptance.ps1').Trim()
-    if ($LASTEXITCODE -ne 0 -or $parentDriver -cne $baseDriverBlob -or (Test-Path Env:GIT_INDEX_FILE)) {
-        throw 'Unexpected base fixture or inherited index.'
+    $receipt.code = 'SOURCE_ANCESTRY'
+    # The sealed app base is not the immediate parent after test-only fixes.
+    foreach ($pair in @(@{commit=$base;expectedTree=$baseTree},@{commit=$first;expectedTree=$firstTree},
+                        @{commit=$rawFix;expectedTree=$rawFixTree})) {
+        $revisionTree = (git rev-parse "$($pair.commit)^{tree}").Trim()
+        if ($LASTEXITCODE -ne 0 -or $revisionTree -cne $pair.expectedTree) {
+            throw 'Unexpected pinned ancestry tree.'
+        }
     }
+    foreach ($edge in @(@{child=$head;parent=$rawFix},@{child=$rawFix;parent=$first},
+                        @{child=$first;parent=$base})) {
+        $parents = (git show -s --format=%P $edge.child).Trim()
+        if ($LASTEXITCODE -ne 0 -or $parents -cne $edge.parent) {
+            throw 'Unexpected single-parent integration history.'
+        }
+    }
+    $parentDriver = (git rev-parse "$($base):tools/windows/foreground-acceptance.ps1").Trim()
+    if ($LASTEXITCODE -ne 0 -or $parentDriver -cne $baseDriverBlob -or (Test-Path Env:GIT_INDEX_FILE)) {
+        throw 'Unexpected sealed base fixture or inherited index.'
+    }
+
+    $receipt.code = 'SOURCE_TEST_ONLY_SCOPE'
+    $modified = 'M' + [char]9
+    $rawFixChanges = @(git -c core.quotePath=false diff --no-renames --name-status $first $rawFix --)
+    if ($LASTEXITCODE -ne 0 -or $rawFixChanges.Count -ne 1 -or
+        $rawFixChanges[0] -cne ($modified + 'tools/windows/test-rust-integration-wip.ps1')) {
+        throw 'The first accepted infrastructure change must only touch the test launcher.'
+    }
+    $ancestryFixChanges = @(git -c core.quotePath=false diff --no-renames --name-status $rawFix $head --)
+    $known = @(($modified + '.github/workflows/test-rust-integration-wip.yml'),
+               ($modified + 'tools/windows/test-rust-integration-wip.ps1'))
+    if ($LASTEXITCODE -ne 0 -or $ancestryFixChanges.Count -ne $known.Count -or
+        @($ancestryFixChanges | Where-Object { $_ -cnotin $known }).Count -ne 0) {
+        throw 'Only the reviewed test workflow and launcher may change after the accepted correction.'
+    }
+
+    $receipt.code = 'SOURCE_APP_TREE'
     # Reconstruct the sealed app-only tree without modifying the checkout/index.
     $env:GIT_INDEX_FILE = Join-Path $work 'app-only.git-index'
     try {
@@ -65,6 +101,7 @@ function Confirm-ExactAppTree {
         $actual = (git write-tree).Trim()
         if ($LASTEXITCODE -ne 0 -or $actual -cne $appTree) { throw 'Combined app source tree is not the reviewed seal.' }
     } finally { Remove-Item Env:GIT_INDEX_FILE }
+    $receipt.code = 'SOURCE_RAW_BYTES'
     # Check the on-disk bytes against the exact stage-0 blobs. Checkout uses
     # LF regardless of the image defaults; a stat/auto-CRLF refresh is not proof.
     $entries = @(git -c core.quotePath=false ls-files --stage)
