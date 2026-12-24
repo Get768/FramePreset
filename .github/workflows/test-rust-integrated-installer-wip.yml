@@ -1,0 +1,44 @@
+name: Test-only integrated Rust installer
+on:
+  push:
+    branches: [rust-integrated-installer-wip]
+    paths:
+      - '.github/workflows/test-rust-integrated-installer-wip.yml'
+permissions:
+  contents: read
+concurrency:
+  group: framepreset-integrated-installer-test-only
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-integrated-installer-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - name: Check out the selected integrated source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact app, package, install and uninstall
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Unexpected source commit.' }
+          $base = (git rev-parse 'HEAD^').Trim()
+          if ($LASTEXITCODE -ne 0 -or $base -ne '2c1d0735c0ef4b94dc5c94e66fc42ac2dd624c2e') { throw 'Unexpected tested base.' }
+          $changed = @(git diff --name-only $base $head)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -ne '.github/workflows/test-rust-integrated-installer-wip.yml') {
+              throw 'Only the qualification workflow may differ from the tested base.'
+          }
+          ./tools/windows/build-native-rust.ps1 -RequireForegroundAcceptance
+      - name: Save receipt only (no release assets)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FramePreset-Integrated-Installer-Test-Receipt
+          path: |
+            dist/rust-windows-x64/build-receipt.json
+            dist/rust-windows-x64/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
