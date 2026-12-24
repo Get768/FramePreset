@@ -42,6 +42,10 @@ jobs:
         run: |
           from pathlib import Path
           from tempfile import TemporaryDirectory
+          import sys
+
+          # Actions stores inline scripts outside the checked-out project.
+          sys.path.insert(0, str(Path.cwd()))
           from stk15_preview import preview
           from test_stk15_preview import BASE, START
 
