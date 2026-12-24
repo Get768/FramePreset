@@ -104,7 +104,7 @@ try {
 } finally {
     # The disposable runner owns this scratch path. Do not recurse into
     # a failed observation or remove files whose identity was never checked.
-    $output=$record | ConvertTo-Json -Depth 7
+    $output=$record | ConvertTo-Json -Depth 7 -Compress
     [IO.File]::WriteAllText($result,$output+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
 }
 if($record.status -cne 'complete') {
