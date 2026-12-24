@@ -14,7 +14,7 @@ $utf8=[Text.UTF8Encoding]::new($false,$true)
 $stage='checkout'
 $receipt=[ordered]@{
     schema=1; sourceCommit=$env:GITHUB_SHA; reviewedBase=$base; runnerImage=[string]$env:ImageVersion
-    reviewedSourceArchiveSha256='cf61aefd42bbdfb5a2a1e37a86a9109c73d011099d2ff25bda3f71cf73a08e23'
+    originalReviewedSourceArchiveSha256='cf61aefd42bbdfb5a2a1e37a86a9109c73d011099d2ff25bda3f71cf73a08e23'
     rustToolchain=$pin; status='failed'; stage=$stage; noElevationRequested=$true
     externalArtifactsUploaded=$false; noPackageOrInstallerQualification=$true
     realFilesOrGamesTested=$false; liveCaptureTested=$false; nativePickersTested=$false; priorSaveDialogTestReexecuted=$false
@@ -27,7 +27,7 @@ $sourcePins=[ordered]@{
     'examples/synthetic-compare-before.csv'='c5703b22c0da084fb1965bc00fc41301bbb3740d36f6bc2724a4ab52d616d3e2'
     'src/compare_copy.rs'='c53e52a59eb45b7ea88b24c0332de8e0ae6b3d73bc45d9e04003af96e678a3a2'
     'src/frame_analysis.rs'='fbeb3e898f59baa49161c784a34cefb9969cf33187e5f951193cf9bca2383b09'
-    'src/frame_analysis/compare.rs'='038cf455d58d7ebb2c6d44c625f40f3d66d5279936a72851f434aba58531df3e'
+    'src/frame_analysis/compare.rs'='0811380f7797bc1c20fe0b2bad6f9a68a5e21e2c5fd301743454e26fc4ebd40e'
     'src/main.rs'='6af4a98ec73d10d30a48b2093727530e099ca1abeef68b2721ea89d079aa78e3'
     'src/native/compare_ui.rs'='fb1b5b02f199cc14d198abf444a4ab50a924b02f2e34588d4d712b1790ef00be'
     'src/native/csv_file.rs'='3e2718c3bac24b960ac2ad39c4344d40f676595e4967ae881b0e6efa58a10cec'
@@ -107,9 +107,9 @@ function Assert-Fixtures($Stage) {
 try {
     $git=(Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
     if ((Start-Checked $git @('rev-parse','HEAD') $repository 10 @{}).Trim() -cne $env:GITHUB_SHA -or
-        (Start-Checked $git @('rev-parse','HEAD^') $repository 10 @{}).Trim() -cne $base) { throw 'CHECKOUT_IDENTITY' }
+        (Start-Checked $git @('rev-parse','HEAD^') $repository 10 @{}).Trim() -cne '4640887088e9000ec04e7bd0f2e0559eb841a7a9') { throw 'CHECKOUT_IDENTITY' }
     $paths=@((Start-Checked $git @('diff','--name-only',$base,'HEAD','--') $repository 10 @{}).Trim() -split '\r?\n')
-    $allow=@($sourcePins.Keys)+@('.github/workflows/test-comparison-wip.yml','tools/windows/comparison-wip/test.ps1','tools/windows/comparison-wip/identity-fixture.rs')
+    $allow=@($sourcePins.Keys)+@('.github/workflows/test-comparison-wip.yml','tools/windows/comparison-wip/test.ps1','tools/windows/comparison-wip/identity-fixture.rs','docs/COMPARATIVE-DESIGN.md')
     if ($paths.Count -ne $allow.Count -or @($paths | Where-Object {$_ -cnotin $allow}).Count) { throw 'CHECKOUT_SCOPE' }
     $canonical=@{}
     foreach ($relative in $sourcePins.Keys) { $canonical[$relative]=Read-Pin (Join-Path $repository $relative) $sourcePins[$relative] }
