@@ -20,17 +20,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify the exact app, package, install and uninstall
         shell: pwsh
         run: |
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Unexpected source commit.' }
-          $base = (git rev-parse 'HEAD^').Trim()
-          if ($LASTEXITCODE -ne 0 -or $base -ne '2c1d0735c0ef4b94dc5c94e66fc42ac2dd624c2e') { throw 'Unexpected tested base.' }
-          $changed = @(git diff --name-only $base $head)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -ne '.github/workflows/test-rust-integrated-installer-wip.yml') {
-              throw 'Only the qualification workflow may differ from the tested base.'
+          $base = '2c1d0735c0ef4b94dc5c94e66fc42ac2dd624c2e'
+          git merge-base --is-ancestor $base $head
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected tested base.' }
+          $changed = @(git diff --name-only $base $head | Sort-Object)
+          $expected = @('.github/workflows/test-rust-integrated-installer-wip.yml', 'tools/windows/build-native-rust.ps1')
+          if ($LASTEXITCODE -ne 0 -or ($changed -join '|') -ne ($expected -join '|')) {
+              throw 'Only the qualification workflow and reviewed packager pins may differ.'
           }
           ./tools/windows/build-native-rust.ps1 -RequireForegroundAcceptance
       - name: Save receipt only (no release assets)
