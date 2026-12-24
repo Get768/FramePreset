@@ -122,34 +122,38 @@ function Read-FixtureTempHints([object[]]$Fixtures) {
     return $results
 }
 function Read-IsolatedProfileFootprint([string]$Profile) {
-    # Never follow reparse nodes. Only ordinary dirs on the known Explorer cache path
-    # and precisely named icon/thumbnail cache files are recognized as Shell bookkeeping.
-    $allow=[ordered]@{'Microsoft'=@('Windows'); 'Microsoft/Windows'=@('Explorer'); 'Microsoft/Windows/Explorer'=@()}
-    $todo=[Collections.Generic.Queue[string]]::new()
-    $todo.Enqueue('')
-    $shell=0; $other=0; $count=0; $hints=@()
-    while ($todo.Count -gt 0) {
-        $base=$todo.Dequeue(); $here=if ($base) {Join-Path $Profile $base} else {$Profile}
-        foreach ($node in (Get-ChildItem -LiteralPath $here -Force)) {
-            $count++
-            if ($count -gt 128) { throw 'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT' }
-            $part=if ($base) {"$base/$($node.Name)"} else {$node.Name}
-            if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                if ($hints.Count -lt 8) {$hints+=@(Get-ProfileEntryHint $base $node.Name $node.PSIsContainer $true)}
-                $other++; continue
+    # The independent stock control observed this exact empty path in all four
+    # dialog cases, but not without a dialog. No link, sibling, or child is allowed.
+    $prefix=''; $directory=$Profile; $depth=0; $other=0; $hints=@()
+    foreach ($wanted in @('Microsoft','Windows','Caches')) {
+        $node=$null
+        $entries=@(Get-ChildItem -LiteralPath $directory -Force | Select-Object -First 17)
+        if ($entries.Count -gt 16) { throw 'DIALOG_FIXTURE_UNEXPECTED_FOOTPRINT' }
+        foreach ($candidate in $entries) {
+            $reparse=[bool]($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            if ($candidate.Name -ieq $wanted -and $candidate.PSIsContainer -and -not $reparse -and $null -eq $node) {
+                $node=$candidate
+            } else {
+                if ($hints.Count -lt 8) {$hints+=@(Get-ProfileEntryHint $prefix $candidate.Name $candidate.PSIsContainer $reparse)}
+                $other++
             }
-            if ($node.PSIsContainer -and $allow.Contains($part)) {
-                $todo.Enqueue($part); $shell++; continue
-            }
-            if (-not $node.PSIsContainer -and ($part -ieq 'IconCache.db' -or
-                ($base -ieq 'Microsoft/Windows/Explorer' -and $node.Name -imatch '^(iconcache|thumbcache)_[a-z0-9_-]+\.db$'))) {
-                $shell++; continue
-            }
-            if ($hints.Count -lt 8) {$hints+=@(Get-ProfileEntryHint $base $node.Name $node.PSIsContainer $false)}
-            $other++
         }
+        if ($null -eq $node) { break }
+        $depth++
+        $directory=$node.FullName
+        $prefix=if ($prefix) {"$prefix/$wanted"} else {$wanted}
     }
-    return [ordered]@{shell=$shell; unexpected=$other; unexpectedHints=$hints}
+    if ($depth -eq 3) {
+        # Inspect presence only. Do not read contents, traverse children, or expose names.
+        if (@(Get-ChildItem -LiteralPath $directory -Force | Select-Object -First 1).Count -ne 0) {
+            $other++
+            if ($hints.Count -lt 8) {$hints+=@([ordered]@{location='windows-caches';type='entry';knownLeafHint='unclassified'})}
+        }
+    } elseif ($depth -ne 0) {
+        # A partial shell-profile tree is not the independently proven exact shape.
+        $other++
+    }
+    return [ordered]@{shell=$(if ($depth -eq 3 -and $other -eq 0) {3} else {0}); unexpected=$other; unexpectedHints=$hints}
 }
 $proof=[ordered]@{
     schema=1; sourceCommit=$env:GITHUB_SHA; runnerImage=[string]$env:ImageVersion; status='failed'; stage='checkout'
@@ -219,6 +223,9 @@ try {
         $proof.otherIsolatedTempEntries=$tempEntries.Count-$fixtureEntries.Count
         $footprint=Read-IsolatedProfileFootprint $profile
         $proof.knownShellCacheEntries=$footprint.shell; $proof.unexpectedProfileEntries=$footprint.unexpected
+        $proof.provenEmptyStockCachePath=($footprint.shell -eq 3)
+        $proof.independentStockControlRunId=51530877536
+        $proof.independentStockControlCommit='1f0fccf19d573639a92f27ede533a3a8599436ca'
         $proof.unexpectedProfileEntryHints=@($footprint.unexpectedHints)
         $proof.ownedTempFixtureHints=@(Read-FixtureTempHints $fixtureEntries)
         if ($appEntries.Count -ne 0 -or $fixtureEntries.Count -ne 0) { throw 'DIALOG_FIXTURE_APP_ARTIFACTS_REMAIN' }
