@@ -86,7 +86,11 @@ try {
     $env:RUSTUP_UPDATE_ROOT = 'https://static.rust-lang.org/rustup'
     $env:CARGO_NET_OFFLINE = 'true'
     foreach ($override in @('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','RUSTC','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','RUSTUP_TOOLCHAIN')) {
-        [Environment]::SetEnvironmentVariable($override, $null, 'Process')
+        $entry = 'Env:' + $override
+        if (Test-Path -LiteralPath $entry) { Remove-Item -LiteralPath $entry }
+        if ([Environment]::GetEnvironmentVariables('Process').Contains($override)) {
+            throw 'A conflicting compiler override is still present.'
+        }
     }
     & $rustup toolchain install $pin --profile minimal --no-self-update
     if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain download failed.' }
