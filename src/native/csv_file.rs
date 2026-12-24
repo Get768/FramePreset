@@ -97,7 +97,7 @@ impl Read for Owned {
     }
 }
 
-pub fn load(path:&str,pid:Option<u32>)->Result<Snapshot,LoadError> {
+fn open_recording(path:&str)->Result<(Owned,FileInfo),LoadError> {
     let (drive,components)=local_csv_parts(path).ok_or(LoadError::Location)?;
     if !matches!(unsafe {GetDriveTypeW(utf16(drive).as_ptr())},2|3|6) {return Err(LoadError::Location);}
     let (leaf,parents)=components.split_last().ok_or(LoadError::Location)?;
@@ -115,7 +115,30 @@ pub fn load(path:&str,pid:Option<u32>)->Result<Snapshot,LoadError> {
     drop(pinned);
     let bytes=(u64::from(info.size_hi)<<32)|u64::from(info.size_lo);
     if bytes>frame_analysis::MAX_CSV_BYTES as u64 {return Err(LoadError::TooLarge);}
+    Ok((reader,info))
+}
+
+pub fn load(path:&str,pid:Option<u32>)->Result<Snapshot,LoadError> {
+    let (reader,_)=open_recording(path)?;
     frame_analysis::analyze_csv(reader,pid).map_err(LoadError::Parser)
+}
+
+#[derive(Clone,Copy)]
+pub(super) enum Compared {
+    Open(usize), Trace(Option<usize>,frame_analysis::compare::Reject), SameFile, Worker,
+}
+
+pub(super) fn compare_recordings(before:&str,after:&str)->Result<frame_analysis::compare::Matched,Compared>{
+    use frame_analysis::compare;
+    // Open both existing inputs read-only and deny writes and renames while
+    // parsing. The file identity test catches aliases/hard links as well.
+    let (b,b_info)=open_recording(before).map_err(|_|Compared::Open(0))?;
+    let (a,a_info)=open_recording(after).map_err(|_|Compared::Open(1))?;
+    let file_id=|i:FileInfo|(i.volume,i.index_hi,i.index_lo);
+    if file_id(b_info)==file_id(a_info){return Err(Compared::SameFile);}
+    let b=compare::analyze(b).map_err(|e|Compared::Trace(Some(0),e))?;
+    let a=compare::analyze(a).map_err(|e|Compared::Trace(Some(1),e))?;
+    compare::pair(b,a).map_err(|e|Compared::Trace(None,e))
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]

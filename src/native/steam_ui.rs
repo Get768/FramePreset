@@ -101,6 +101,7 @@ pub unsafe fn layout(w:HWND){
     let Some((c,show,b,csv))=with(|s|s.steam.controls.map(|c|(c,s.steam.visible,s.button,super::csv_ui::visible_with_state(s)))).flatten() else{return;};
     let l=logical(w);let x=l.main.x+14;let y=l.main.y+82;
     let preset=super::preset_ui::visible();
+    let comparison=super::compare_ui::visible();
     let can_preview=show&&!super::preset_ui::busy()&&selected_frostpunk().is_some();
     let mv=|hwnd:HWND,x:i32,y:i32,width:i32,height:i32|SetWindowPos(hwnd,null_mut(),dp(w,x),dp(w,y),dp(w,width),dp(w,height),0x14);
     mv(c.nav,12,132,(l.sidebar.w-24).max(28),38);
@@ -112,7 +113,7 @@ pub unsafe fn layout(w:HWND){
         mv(c.list,x,y+72,(l.main.w-28).max(12),room);
         if !b.is_null(){ShowWindow(b,0);}
     }
-    for (h,show) in [(c.nav,!csv&&!show&&!preset),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show),(c.preview,can_preview)] {
+    for (h,show) in [(c.nav,!csv&&!show&&!preset&&!comparison),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show),(c.preview,can_preview)] {
         ShowWindow(h,if show{5}else{0});
     }
 }

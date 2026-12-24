@@ -1,0 +1,27 @@
+name: Test the offline A/B recording WIP on Windows
+on:
+  push:
+    branches: [rust-comparison-wip]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-rust-comparison-wip
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-comparison-wip'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Check out the selected reviewed WIP commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Test the normal comparison action with synthetic local recordings
+        shell: pwsh
+        run: ./tools/windows/comparison-wip/test.ps1

@@ -3,6 +3,8 @@
 //! This module neither launches capture tools nor opens user paths. Give
 //! analyze_csv a reader already opened and approved by the host. Live callers
 //! decode complete lines and provide a nondecreasing local monotonic clock.
+pub mod compare;
+
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Cursor, Read};
