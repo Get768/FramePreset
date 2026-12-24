@@ -32,7 +32,7 @@ pub struct Run {metrics:Metrics, app:Option<String>, runtime:Option<String>, com
 struct IdentityLabel { known:Option<String>, missing:bool }
 impl IdentityLabel{
     fn note(&mut self,cell:Option<&str>)->Result<(),Reject>{
-        let value=cell.map(str::trim).filter(|s|!s.is_empty() && *s!="<unknown>" && *s!="-" &&
+        let value=cell.map(str::trim).filter(|s|!s.is_empty() && !s.eq_ignore_ascii_case("<unknown>") && *s!="-" &&
             !s.eq_ignore_ascii_case("other") && !s.eq_ignore_ascii_case("unknown") && !s.eq_ignore_ascii_case("n/a"));
         let Some(value)=value else{self.missing=true;return Ok(());};
         if value.len()>512 || value.chars().any(|c|c.is_control()||c=='\u{fffd}'){
@@ -163,6 +163,19 @@ mod tests{
     #[test]fn omitted_metadata_is_explicit_instead_of_claiming_a_match(){
         let blank=AFTER.replace("DXGI","");
         assert!(!pair(run(BEFORE).unwrap(),run(&blank).unwrap()).unwrap().metadata_complete);
+    }
+    #[test]fn placeholder_metadata_is_case_insensitive(){
+        let placeholder=AFTER.replace("DXGI"," <UnKnOwN> ");
+        let result=pair(run(BEFORE).unwrap(),run(&placeholder).unwrap()).unwrap();
+        assert!(!result.metadata_complete);
+
+        let app_placeholder=AFTER.replace("SyntheticDemo.exe"," <UNKNOWN> ");
+        let result=pair(run(BEFORE).unwrap(),run(&app_placeholder).unwrap()).unwrap();
+        assert!(!result.metadata_complete);
+
+        let actual_conflict=AFTER.replace("DXGI","Vulkan");
+        assert!(matches!(pair(run(BEFORE).unwrap(),run(&actual_conflict).unwrap()),
+            Err(Reject::DifferentRuntime)));
     }
     #[test]fn short_and_missing_present_rows_are_distinct_failures(){
         let short=BEFORE.lines().take(35).collect::<Vec<_>>().join("\n");
