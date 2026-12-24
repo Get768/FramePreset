@@ -1,0 +1,99 @@
+diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
+--- a/src/native/csv_file.rs
++++ b/src/native/csv_file.rs
+@@ -442,4 +442,94 @@
+         assert_eq!(result,Ok(None),"system cancellation returned a selection or an error");
+         clean_fixture(&mut fixture);
+     }
+-}
++
++    #[derive(Default)]
++    struct SelectionProof { initialized:bool, accept_queued:bool, file_ok:bool }
++
++    unsafe extern "system" fn select_owned_dialog(child:HWND,msg:u32,_wparam:usize,lparam:isize)->usize {
++        if msg!=0x004e || lparam==0{return 0;}
++        let code=(*(lparam as *const NoticeHeader)).code as i32;
++        if !matches!(code,-601|-606){return 0;} // CDN_INITDONE / CDN_FILEOK.
++        let notice=&*(lparam as *const Notification);
++        if notice.dialog.is_null(){return 0;}
++        let dialog=GetParent(child);
++        let mut pid=0u32;
++        if dialog.is_null() || GetWindowThreadProcessId(dialog,&mut pid)==0 || pid!=std::process::id(){
++            return 0;
++        }
++        if let Some(proof)=((*notice.dialog).data as *mut SelectionProof).as_mut(){
++            if code == -601 && !proof.initialized {
++                proof.initialized=true;
++                proof.accept_queued=PostMessageW(dialog,0x0111,1,0)!=0; // WM_COMMAND, IDOK.
++            }
++            if code == -606 {proof.file_ok=true;}
++        }
++        0
++    }
++
++    fn choose_reviewed_path(fixture:&SummaryFixture,leaf:&str)->String{
++        let original=std::env::current_dir().expect("isolated working directory");
++        let temp=std::env::temp_dir();
++        assert_eq!(fixture.path.parent(),Some(temp.as_path()),"use the isolated Temp parent");
++        assert!(matches!(leaf,OUTPUT|EXISTING),"unexpected fixture destination");
++        let desired=fixture.path.join(leaf);
++        let desired=desired.to_str().expect("Unicode synthetic selected path");
++        let initial=utf16(temp.to_str().expect("local Temp path"));
++        let selected_buffer=utf16(desired);
++        assert!(selected_buffer.len()<=1901,"synthetic file picker name is too long");
++        let mut proof=SelectionProof::default();
++        let result=unsafe{
++            pick_summary_inner(null_mut(),"FramePreset Save Selection Check","Text files",|dialog|{
++                dialog.flags|=0x20; // OFN_ENABLEHOOK, compiled only into test release.
++                dialog.initial=initial.as_ptr();
++                dialog.hook=select_owned_dialog as *const () as Handle;
++                dialog.data=(&mut proof as *mut SelectionProof) as isize;
++                // Seed only this newly owned fixture path in the real Save dialog.
++                assert!(selected_buffer.len()<dialog.file_max as usize);
++                std::ptr::copy_nonoverlapping(selected_buffer.as_ptr(),dialog.file,selected_buffer.len());
++            })
++        };
++        if check_cleanup("cwd-read",std::env::current_dir())!=original{
++            check_cleanup("cwd-restore",std::env::set_current_dir(&original));
++        }
++        assert!(proof.initialized&&proof.accept_queued&&proof.file_ok,"real Save selection did not complete");
++        let selected=result.expect("system selection call succeeded").expect("system returned a chosen name");
++        assert!(selected==desired,"system chooser returned a path different from the owned fixture");
++        selected
++    }
++
++    #[test]
++    #[ignore="requires a disposable interactive Windows desktop and 30-second outer watchdog"]
++    fn native_save_dialog_selects_owned_output_and_preserves_existing(){
++        // This is a separate process/run from Cancel. It uses no real input or profile.
++        let mut fixture=SummaryFixture::new().expect("isolated synthetic recording");
++        fixture.require_checked_cleanup=true;
++        let parsed=load(&fixture.input().expect("Unicode local input"),None).unwrap_or_else(|_|panic!("native CSV importer"));
++        let report=crate::csv_model::summary(&parsed).expect("production offline formatter");
++        assert!(fixture.check(None),"invalid initial fixture");
++        let path=choose_reviewed_path(&fixture,OUTPUT);
++        assert!(fixture.check(None),"the common dialog unexpectedly touched the fixture");
++        assert_eq!(save_summary(&path,report.as_bytes()),Ok(()),"production writer did not save new text");
++        fixture.choice=1;
++        fixture.note_export();
++        assert!(fixture.check(Some(&report)),"Unicode output or other fixture bytes changed");
++
++        let existing=choose_reviewed_path(&fixture,EXISTING);
++        assert!(fixture.check(Some(&report)),"selecting an existing name touched the fixture");
++        assert_eq!(save_summary(&existing,report.as_bytes()),Err(SaveError::Exists),"writer did not refuse replacement");
++        assert!(fixture.check(Some(&report)),"existing synthetic file changed");
++
++        // Remove only the reviewed output, through an exclusive verified handle.
++        {
++            let mut out=exclusive_delete_handle(&fixture.path.join(OUTPUT),false).expect("open own Unicode result for teardown");
++            let info=plain_info(&out,false).expect("ordinary single-link Unicode result");
++            assert!(info.size_hi==0&&info.size_lo as usize==report.len(),"owned Unicode result size changed");
++            let mut bytes=vec![0;report.len()];
++            out.read_exact(&mut bytes).expect("read exact owned Unicode result");
++            assert_eq!(bytes,report.as_bytes(),"owned Unicode result content changed");
++            delete_by_handle(&out).expect("remove only the owned Unicode result");
++        }
++        fixture.created[2]=false;
++        clean_fixture(&mut fixture);
++    }
++}
