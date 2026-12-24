@@ -80,6 +80,7 @@ extern "system" {
     pub fn GetDpiForSystem() -> u32;
     pub fn SetProcessDPIAware() -> i32;
     pub fn IsIconic(w: HWND) -> i32;
+    pub fn IsWindow(w: HWND) -> i32;
     pub fn IsWindowVisible(w: HWND) -> i32;
     pub fn EnableWindow(w: HWND, enable:i32)->i32;
     pub fn GetForegroundWindow() -> HWND;

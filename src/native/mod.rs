@@ -2,9 +2,13 @@
 mod ffi;
 mod csv_file;
 mod csv_ui;
+mod compare_ui;
 mod steam_ui;
 mod preset_ui;
 mod preferences;
+mod hud_lifetime;
+
+pub(crate) use compare_ui::Fixture as ComparisonFixture;
 
 use self::ffi::*;
 use crate::{design::{self, palette as p, Rect, Rgb}, model::{self, Counters}, i18n};
@@ -36,6 +40,7 @@ struct State {
     selector: HWND,
     language:usize,
     hud: HWND,
+    hud_lifetime_check:Option<hud_lifetime::Check>,
     target: Option<Target>,
     placement: Option<Rect>,
     cpu: Option<u8>,
@@ -47,6 +52,7 @@ struct State {
     smoke: bool,
     fixture_focus: Option<(u32,u32,bool)>,
     csv:csv_ui::Pane,
+    comparison:compare_ui::Pane,
     steam:steam_ui::Pane,
     preset:preset_ui::Pane,
     preferences:Option<preferences::Store>,
@@ -55,9 +61,9 @@ struct State {
 
 impl State {
     fn new(allow_motion: bool, smoke: bool, language:usize, fixtures:Option<(u32,u32)>, preferences:Option<preferences::Store>) -> Self {
-        Self { main: null_mut(), button: null_mut(), selector:null_mut(),language,hud: null_mut(), target: None,
+        Self { main: null_mut(), button: null_mut(), selector:null_mut(),language,hud: null_mut(), hud_lifetime_check:None, target: None,
                placement: None, cpu: None, ram: None, past: None, motion: None,
-               allow_motion, error: None, smoke, fixture_focus:fixtures.map(|(a,b)|(a,b,false)), csv:csv_ui::Pane::default(), steam:steam_ui::Pane::default(), preset:preset_ui::Pane::default(), preferences, preference_error:false }
+               allow_motion, error: None, smoke, fixture_focus:fixtures.map(|(a,b)|(a,b,false)), csv:csv_ui::Pane::default(), comparison:compare_ui::Pane::default(), steam:steam_ui::Pane::default(), preset:preset_ui::Pane::default(), preferences, preference_error:false }
     }
 }
 
@@ -83,9 +89,12 @@ unsafe fn system_language()->usize {
     0
 }
 
-pub fn open(smoke: bool, preferred: Option<usize>, fixtures:Option<(u32,u32)>, csv_smoke:Option<String>,steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,csv_export_smoke:bool) -> Result<(), String> {
+pub fn open(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_smoke:Option<String>,
+            steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,csv_export_smoke:bool,hud_lifetime_smoke:bool,
+            lifetime_fixtures:Option<(u32,u32)>,comparison:Option<ComparisonFixture>)->Result<(),String>{
     let store=if smoke{None}else{preferences::Store::production()};
-    open_impl(smoke,preferred,fixtures,csv_smoke,steam_smoke,preset_smoke,csv_export_smoke,store,None)
+    open_impl(smoke,preferred,fixtures,csv_smoke,steam_smoke,preset_smoke,csv_export_smoke,
+              hud_lifetime_smoke,lifetime_fixtures,comparison,store,None)
 }
 
 struct PreferenceCheck {
@@ -93,7 +102,8 @@ struct PreferenceCheck {
     #[cfg(test)] expected:usize,
 }
 fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_smoke:Option<String>,
-             steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,csv_export_smoke:bool,store:Option<preferences::Store>,
+             steam_smoke:Option<std::path::PathBuf>,preset_smoke:bool,csv_export_smoke:bool,hud_lifetime_smoke:bool,
+             lifetime_fixtures:Option<(u32,u32)>,comparison:Option<ComparisonFixture>,store:Option<preferences::Store>,
              preferences_check:Option<PreferenceCheck>)->Result<(),String>{
     // All HWNDs and GDI resources below belong to this UI thread. RefCell borrows
     // are released before any call which can synchronously re-enter the window proc.
@@ -135,7 +145,7 @@ fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_s
         }
         SendMessageW(selector,0x014E,language,0);
         with(|s|s.selector=selector);
-        if let Err(error)=csv_ui::setup(w,instance).and_then(|_|steam_ui::setup(w,instance)).and_then(|_|preset_ui::setup(w,instance)) {DestroyWindow(w);return Err(error);}
+        if let Err(error)=csv_ui::setup(w,instance).and_then(|_|steam_ui::setup(w,instance)).and_then(|_|preset_ui::setup(w,instance)).and_then(|_|compare_ui::setup(w,instance)) {DestroyWindow(w);return Err(error);}
         layout_control(w);
         tick_metrics();
         if SetTimer(w, T_SENSOR, 1000, null_mut()) == 0 {
@@ -157,17 +167,20 @@ fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_s
             STATE.with(|cell|cell.borrow_mut().take());
             return if validated{Ok(())}else{Err("Native language state or persistence check failed.".into())};
         }
-        if let Some((first,_))=fixtures {
+        if let Some((first,_))=fixtures.or(lifetime_fixtures) {
             // Exact test-only fixture, and only while our test window owns the foreground.
             if GetForegroundWindow()==w { AllowSetForegroundWindow(first); }
         }
         if allow_motion && SetTimer(w, T_MOTION, design::FRAME_TIMER_MS, null_mut()) != 0 {
             with(|s| s.motion = Some(Instant::now()));
         }
+        let compare_smoke=comparison.is_some();
         if preset_smoke {preset_ui::smoke(w);}
         else if let Some(path)=steam_smoke {steam_ui::start(w,Some(path),true);}
         else if let Some(path)=csv_smoke {csv_ui::start(w,path,None,true);}
         else if csv_export_smoke {csv_ui::start_export_smoke(w);}
+        else if let Some(input)=comparison {compare_ui::start_smoke(w,input);}
+        else if hud_lifetime_smoke {hud_lifetime::begin(w,lifetime_fixtures);}
         else if smoke && PostMessageW(w, WM_TOGGLE_TEST, 0, 0) == 0 {
             DestroyWindow(w);
             return Err(os_error("Could not schedule GUI smoke action"));
@@ -184,6 +197,12 @@ fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_s
             }
         }
         let state = STATE.with(|cell| cell.borrow_mut().take());
+        if hud_lifetime_smoke && !state.as_ref().is_some_and(|s|s.hud_lifetime_check.as_ref().is_some_and(hud_lifetime::Check::completed)){
+            return Err(state.and_then(|s|s.error).unwrap_or_else(||"HUD lifetime smoke closed before all required phases.".into()));
+        }
+        if compare_smoke && !state.as_ref().is_some_and(|s|s.comparison.completed_smoke()){
+            return Err(state.and_then(|s|s.error).unwrap_or_else(||"Comparison smoke closed before all required checks.".into()));
+        }
         state.filter(|s|s.smoke).and_then(|s| s.error).map_or(Ok(()), Err)
     }
 }
@@ -221,6 +240,10 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             cancel_motion(w);
             steam_ui::command(w,a as u16);
         }
+        0x0111 if compare_ui::is_button(a as u16) && (a>>16) as u16==0 => {
+            cancel_motion(w);
+            compare_ui::command(w,a as u16);
+        }
         0x0111 if matches!(a as u16,csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|csv_ui::EXPORT) && (a>>16) as u16==0 => {
             cancel_motion(w);
             csv_ui::command(w,a as u16);
@@ -234,7 +257,7 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             }
         }
         0x0201 => { cancel_motion(w); return DefWindowProcW(w,msg,a,b); }
-        0x002B if matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|csv_ui::EXPORT|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK) && b != 0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
+        0x002B if (matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|csv_ui::EXPORT|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK) || compare_ui::is_button(a as u16)) && b!=0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
         WM_TIMER => match a {
             T_MOTION => tick_motion(w),
             T_SENSOR => {
@@ -247,7 +270,10 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             steam_ui::DEADLINE=>steam_ui::fail(w),
             csv_ui::TIMER=>csv_ui::poll(w),
             csv_ui::DEADLINE=>csv_ui::fail_smoke(w),
+            compare_ui::TIMER=>compare_ui::poll(w),
+            compare_ui::DEADLINE=>compare_ui::fail_smoke(w),
             T_SMOKE => conclude_smoke(w,with(|s|s.fixture_focus.is_some()).unwrap_or_default()),
+            hud_lifetime::TIMER=>hud_lifetime::poll(w),
             _ => {}
         },
         WM_TOGGLE_TEST => {
@@ -260,9 +286,13 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             }
         }
         0x0002 => {
+            // No child callback may write back to the closing dashboard.
+            with(|s|if s.main==w{s.main=null_mut();});
             close_hud(w);
             KillTimer(w, T_SENSOR); KillTimer(w, T_MOTION); KillTimer(w,T_SMOKE);
+            KillTimer(w,hud_lifetime::TIMER);
             KillTimer(w,csv_ui::TIMER); KillTimer(w,csv_ui::DEADLINE);
+            KillTimer(w,compare_ui::TIMER); KillTimer(w,compare_ui::DEADLINE);
             KillTimer(w,steam_ui::TIMER); KillTimer(w,steam_ui::DEADLINE);
             KillTimer(w,preset_ui::TIMER); KillTimer(w,preset_ui::SMOKE);
             PostQuitMessage(0);
@@ -278,6 +308,10 @@ unsafe extern "system" fn hud_proc(w: HWND, msg: u32, a: usize, b: isize) -> isi
         0x0014 => 1,
         0x0084 => -1, // HTTRANSPARENT, in addition to the layered transparent style.
         0x0021 => 3,  // MA_NOACTIVATE.
+        0x0082 => { // WM_NCDESTROY, including unexpected independent dismissal.
+            forget_destroyed_hud(w);
+            DefWindowProcW(w,msg,a,b)
+        }
         _ => DefWindowProcW(w,msg,a,b),
     }
 }
@@ -300,7 +334,7 @@ unsafe fn tick_motion(w: HWND) {
 
 #[cfg(test)]
 fn test_preference_window(store:preferences::Store,change:Option<usize>,expected:usize)->Result<(),String>{
-    open_impl(true,None,None,None,None,false,false,Some(store),Some(PreferenceCheck{change,expected}))
+    open_impl(true,None,None,None,None,false,false,false,None,None,Some(store),Some(PreferenceCheck{change,expected}))
 }
 
 unsafe fn select_language(w:HWND,language:usize) {
@@ -313,6 +347,7 @@ unsafe fn select_language(w:HWND,language:usize) {
     let c=copy();
     SetWindowTextW(w,utf16(c.title).as_ptr());
     csv_ui::relabel();
+    compare_ui::relabel();
     steam_ui::relabel();
     preset_ui::relabel();
     if !button.is_null() {
@@ -340,8 +375,11 @@ unsafe fn toggle(w: HWND) -> Result<(), String> {
     if with(|s| !s.hud.is_null()).unwrap_or_default() { close_hud(w); }
     else {
         let instance=GetModuleHandleW(null());
+        // A popup owned by the dashboard is hidden whenever the owner is
+        // minimized. Keep this opt-in HUD unowned; TOOLWINDOW and NOACTIVATE
+        // keep it out of the taskbar/Alt+Tab. WM_DESTROY still calls close_hud.
         let hud=CreateWindowExW(OVERRIDE_STYLES | 8, utf16(HUD).as_ptr(), utf16("FramePreset HUD").as_ptr(),
-            0x8000_0000,0,0,320,118,w,null_mut(),instance,null_mut());
+            0x8000_0000,0,0,320,118,null_mut(),null_mut(),instance,null_mut());
         if hud.is_null() { return Err(os_error("Could not create the overlay")); }
         if SetLayeredWindowAttributes(hud,0,246,2)==0 || SetTimer(w,T_FOREGROUND,250,null_mut())==0 {
             DestroyWindow(hud); return Err(os_error("Could not configure the overlay"));
@@ -359,17 +397,38 @@ unsafe fn toggle(w: HWND) -> Result<(), String> {
     Ok(())
 }
 
+fn detach_hud(s:&mut State)->(HWND,HWND,HWND){
+    let h=std::mem::replace(&mut s.hud,null_mut());
+    s.target=None;s.placement=None;
+    (h,s.main,s.button)
+}
+unsafe fn refresh_hud_off(main:HWND,button:HWND){
+    if !main.is_null() && IsWindow(main)!=0 && !button.is_null() && IsWindow(button)!=0{
+        SetWindowTextW(button,utf16(copy().start).as_ptr());
+        InvalidateRect(button,null(),0);
+        InvalidateRect(main,null(),0);
+    }
+}
+unsafe fn forget_destroyed_hud(destroyed:HWND){
+    // WM_NCDESTROY is delivered on the owning UI thread. A failed/stray
+    // popup (or the explicit Off path, which already detaches) is ignored.
+    let adoption=with(|s|{
+        if !destroyed.is_null() && s.hud==destroyed{Some(detach_hud(s))}else{None}
+    }).flatten();
+    if let Some((_,main,button))=adoption{
+        if !main.is_null() && IsWindow(main)!=0{
+            KillTimer(main,T_FOREGROUND);
+            refresh_hud_off(main,button);
+        }
+    }
+}
 unsafe fn close_hud(w: HWND) {
     KillTimer(w,T_FOREGROUND);
-    let handles=with(|s| {
-        let h=s.hud;
-        s.hud=null_mut(); s.target=None; s.placement=None;
-        (h,s.button)
-    }).unwrap_or((null_mut(),null_mut()));
-    if !handles.0.is_null() { DestroyWindow(handles.0); }
-    if !handles.1.is_null() {
-        SetWindowTextW(handles.1,utf16(copy().start).as_ptr());
-        InvalidateRect(handles.1,null(),0);
+    if let Some((hud,main,button))=with(detach_hud){
+        // No State borrow spans DestroyWindow; the resulting callback cannot
+        // clear a replacement, report a second dismissal, or destroy twice.
+        if !hud.is_null(){DestroyWindow(hud);}
+        refresh_hud_off(main,button);
     }
 }
 
@@ -409,10 +468,10 @@ unsafe fn follow_hud(w: HWND, hud: HWND) -> Result<(),String> {
             if SetWindowPos(hud,(-1isize) as HWND,place.x,place.y,place.w,place.h,SWP_NOACTIVATE)==0 {
                 return Err(os_error("Overlay reposition failed"));
             }
-            with(|s|s.placement=Some(place));
+            with(|s|if s.hud==hud{s.placement=Some(place);});
         }
     } else { return Err("No display work area was available.".into()); }
-    if changed { InvalidateRect(hud,null(),0); InvalidateRect(w,null(),0); }
+    if changed && with(|s|s.hud==hud).unwrap_or_default() { InvalidateRect(hud,null(),0); InvalidateRect(w,null(),0); }
     Ok(())
 }
 
@@ -491,6 +550,7 @@ unsafe fn layout_control(w: HWND) {
     csv_ui::layout(w);
     steam_ui::layout(w);
     preset_ui::layout(w);
+    compare_ui::layout(w);
 }
 
 unsafe fn rect_pixels(r: Rect, scale: u32) -> RECT {
@@ -582,6 +642,7 @@ unsafe fn paint_main(w: HWND) {
     if preset_ui::visible() {preset_ui::paint(w,dc);EndPaint(w,&ps);return;}
     if steam_ui::visible() {steam_ui::paint(w,dc);EndPaint(w,&ps);return;}
     if csv_ui::visible() { csv_ui::paint(w,dc); EndPaint(w,&ps);return; }
+    if compare_ui::visible() {compare_ui::paint(w,dc);EndPaint(w,&ps);return;}
     card(dc,l.hero,d,p::PANEL,design::CARD_RADIUS);
     let h=l.hero;
     t(Rect::new(h.x+18,h.y+12,h.w-36,37),c0.hero,25,true,p::TEXT);
@@ -621,6 +682,7 @@ unsafe fn paint_button(w:HWND,item:&DRAWITEM) {
     let label=if item.control==u32::from(TOGGLE) {if is_active {copy().stop}else{copy().start}}
         else if matches!(id,preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK){preset_ui::label(id)}
         else if matches!(id,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK){steam_ui::label(id)}
+        else if compare_ui::is_button(id){compare_ui::caption(id,logical(w).compact)}
         else{csv_ui::label(id)};
     text(item.dc,Rect::new(0,0,width,height),d,label,14,true,p::ON_ACCENT,true);
     let _=item.hwnd;
@@ -637,4 +699,14 @@ unsafe fn paint_hud(w:HWND) {
     text(dc,Rect::new(14,36,292,30),d,&format!("{} {}    {} {}",copy().cpu_short,datum(cpu),copy().ram_short,datum(ram)),21,true,p::TEXT,false);
     text(dc,Rect::new(14,76,292,25),d,target.as_deref().unwrap_or(copy().awaiting),12,false,p::MUTED,false);
     EndPaint(w,&ps);
+}
+
+#[cfg(test)]
+#[test]
+fn window_timer_routes_have_distinct_ids() {
+    let mut ids=[T_SENSOR,T_FOREGROUND,T_MOTION,T_SMOKE, csv_ui::TIMER,csv_ui::DEADLINE,
+        steam_ui::TIMER,steam_ui::DEADLINE,preset_ui::TIMER,preset_ui::SMOKE,
+        compare_ui::TIMER,compare_ui::DEADLINE,hud_lifetime::TIMER];
+    ids.sort_unstable();
+    assert!(ids[0]!=0 && ids.windows(2).all(|pair|pair[0]!=pair[1]));
 }

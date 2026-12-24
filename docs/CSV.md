@@ -4,6 +4,8 @@ Choose **Open CSV…** and select a local PresentMon v1 export. The dashboard's 
 
 If the file contains several PIDs, supply the PID to analyze and choose **Apply PID**. A recording is never sent anywhere or used as live FPS. The file stays unchanged. FramePreset refuses network paths, redirects, Windows device names, files still open for writing, and files over 64 MiB. An offline CSV reports the rate of calls to Present, not the number of images actually displayed by your monitor.
 
+For a side-by-side comparison of two single-stream recordings, use [Compare recordings](COMPARE.md).
+
 ## Saving a summary
 
 After a valid recording is displayed, choose **Save summary…**. With the keyboard, press Tab to focus that button, then Space. Press Escape in the Windows Save dialog to cancel. Pick a new `.txt` name on a fixed local drive. Cancel writes nothing. FramePreset never replaces an existing file, even if another program creates that name after you choose it. Network locations, redirects, Windows device names and alternate streams are rejected. The input CSV is unchanged.
