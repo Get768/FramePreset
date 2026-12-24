@@ -26,3 +26,6 @@ from the [upstream GitHub release](https://github.com/supertuxkart/stk-code/rele
 It does not download, extract or launch anything. Use it only with an open,
 private archive that no other process can modify; this is not a general
 safe extractor. Tests use synthetic ZIPs, not the full game archive.
+
+The separate [Rust preview crate](preview-rust/) implements the same
+lower-only rule with a narrower XML profile. It is not linked into the app.
