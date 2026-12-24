@@ -1,0 +1,62 @@
+name: Test-only exact Rust 0.1.7 HUD overhead
+
+on:
+  push:
+    branches: [rust-hud-validation-wip]
+    paths:
+      - '.github/workflows/test-rust-hud-017.yml'
+      - 'tools/windows/hud-overlay-017-probe.cs'
+      - 'tools/windows/measure-rust-hud-017.ps1'
+      - 'tools/windows/verify-rust-hud-017.py'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: framepreset-rust-017-hud-test-only
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-hud-validation-wip' && contains(github.event.head_commit.message, '[qualify-rust017-hud]')
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Check out the selected reviewed test fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Read the immutable previously verified package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: Get768/FramePreset
+          run-id: '51532324171'
+          artifact-ids: '17744858894'
+          path: ${{ runner.temp }}/exact-rust-017-hud-input
+      - name: Observe the exact portable in a synthetic foreground
+        shell: powershell
+        timeout-minutes: 8
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Unexpected fixture commit.' }
+          ./tools/windows/measure-rust-hud-017.ps1 -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'exact-rust-017-hud-input')
+      - name: Validate the complete receipt and aggregate only matched pairs
+        shell: pwsh
+        run: |
+          python -B ./tools/windows/verify-rust-hud-017.py ./dist/rust-hud-017-qualification/rust-hud-receipt.json |
+            Set-Content -LiteralPath ./dist/rust-hud-017-qualification/validated-summary.json -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw 'No qualified Rust HUD result.' }
+      - name: Retain the allowlisted qualification receipt only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FramePreset-Rust017-HUD-Qualification
+          path: |
+            dist/rust-hud-017-qualification/rust-hud-receipt.json
+            dist/rust-hud-017-qualification/validated-summary.json
+          retention-days: 7
+          if-no-files-found: ignore
