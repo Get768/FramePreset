@@ -1,0 +1,33 @@
+name: Test-only FramePreset Rust HUD window lifetime
+
+on:
+  push:
+    branches: [rust-hud-lifetime-wip]
+    paths:
+      - '.github/workflows/test-rust-hud-lifetime-wip.yml'
+      - 'tools/windows/test-hud-lifetime-wip.ps1'
+      - 'tools/windows/foreground-acceptance.ps1'
+      - 'src/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-rust-hud-lifetime-test-only
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-hud-lifetime-wip' && contains(github.event.head_commit.message, '[qualify-hud-lifetime]')
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Check out the selected reviewed test fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build and verify the actual Windows dashboard and HUD
+        shell: pwsh
+        run: ./tools/windows/test-hud-lifetime-wip.ps1

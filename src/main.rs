@@ -66,22 +66,25 @@ fn main() -> ExitCode {
     }
     let smoke=args.len()==1 && args[0]=="--gui-smoke";
     let csv_export_smoke=args.len()==1 && args[0]=="--csv-export-gui-smoke";
-    let fixtures=if args.len()==3 && args[0]=="--foreground-smoke" {
+    let pair=|flag:&str| if args.len()==3 && args[0]==flag {
         args[1].to_str().and_then(|n|n.parse::<u32>().ok())
             .zip(args[2].to_str().and_then(|n|n.parse::<u32>().ok()))
             .filter(|&(a,b)|a>4 && b>4 && a!=b && a!=std::process::id() && b!=std::process::id())
     } else {None};
+    let fixtures=pair("--foreground-smoke");
+    let lifetime_fixtures=pair("--hud-minimize-foreground-smoke");
+    let hud_lifetime=(args.len()==1 && args[0]=="--hud-minimize-smoke") || lifetime_fixtures.is_some();
     let csv_smoke=if args.len()==2 && args[0]=="--csv-gui-smoke" {args[1].to_str().map(str::to_owned)}else{None};
     let steam_smoke=if args.len()==2 && args[0]=="--steam-gui-smoke" {Some(std::path::PathBuf::from(&args[1]))}else{None};
     let preset_smoke=args.len()==1 && args[0]=="--preset-gui-smoke";
-    if !args.is_empty() && !smoke && fixtures.is_none() && csv_smoke.is_none() && steam_smoke.is_none() && !preset_smoke && !csv_export_smoke {
-        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE | --csv-export-self-test | --csv-export-gui-smoke | --steam-self-test | --steam-gui-smoke LIBRARY | --preset-gui-smoke] [--language LOCALE]");
+    if !args.is_empty() && !smoke && fixtures.is_none() && csv_smoke.is_none() && steam_smoke.is_none() && !preset_smoke && !csv_export_smoke && !hud_lifetime {
+        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --hud-minimize-smoke | --hud-minimize-foreground-smoke PID_A PID_B | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE | --csv-export-self-test | --csv-export-gui-smoke | --steam-self-test | --steam-gui-smoke LIBRARY | --preset-gui-smoke] [--language LOCALE]");
         return ExitCode::from(2);
     }
     #[cfg(windows)]
     {
-        let test=smoke || fixtures.is_some() || csv_smoke.is_some() || steam_smoke.is_some() || preset_smoke || csv_export_smoke;
-        match native::open(test,language,fixtures,csv_smoke,steam_smoke,preset_smoke,csv_export_smoke) {
+        let test=smoke || fixtures.is_some() || csv_smoke.is_some() || steam_smoke.is_some() || preset_smoke || csv_export_smoke || hud_lifetime;
+        match native::open(test,language,fixtures,csv_smoke,steam_smoke,preset_smoke,csv_export_smoke,hud_lifetime,lifetime_fixtures) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 if !test {
@@ -94,7 +97,7 @@ fn main() -> ExitCode {
     }
     #[cfg(not(windows))]
     {
-        let _ = (smoke,language,fixtures,csv_smoke,steam_smoke,preset_smoke,csv_export_smoke);
+        let _ = (smoke,language,fixtures,csv_smoke,steam_smoke,preset_smoke,csv_export_smoke,hud_lifetime,lifetime_fixtures);
         eprintln!("The native desktop preview requires Windows x64.");
         ExitCode::from(2)
     }
