@@ -1,0 +1,2 @@
+# Preserve exact upstream copyright/notice bytes in Windows checkouts.
+tools/windows/notices/*.txt -text

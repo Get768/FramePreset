@@ -1,0 +1,220 @@
+diff --git a/docs/CSV.md b/docs/CSV.md
+--- a/docs/CSV.md
++++ b/docs/CSV.md
+@@ -16,6 +16,7 @@
+ - On an isolated Windows x64 desktop, `--csv-gui-smoke <absolute-local-path>` drives the same read-only file opening, worker and native rendering route, without opening the modal picker. Its exit code is nonzero if the file cannot be opened, parsed or plotted.
+ - `--csv-export-self-test` runs the built-in synthetic recording through the production report formatter without writing a file.
+ - `--csv-export-gui-smoke` opens the same native recording screen and activates its real **Save summary…** control. In a new owned temp folder it supplies scripted choices for cancel, a new Unicode filename and an existing sentinel filename. It checks the report, input and sentinel bytes and the absence of leftover staging files. It does not open or automate the system Save dialog, nor does it use the normal preferences path.
++- The opt-in native test `native::csv_file::native_dialog_tests::native_save_dialog_cancels_without_writes` opens the actual system Save dialog, observes its initialization, cancels only that owned window, checks the isolated fixture is unchanged and positively verifies teardown. The dialog browses the pre-existing isolated Temp directory rather than the short-lived sentinel subfolder. Teardown accepts only the two exact fixture files and the now-empty owned directory; unknown outputs fail the test and are never deleted. Run the exact ignored test with a 30-second test-process watchdog on a disposable interactive Windows desktop. It is not part of the application CLI or the scripted picker smoke. The selected-file path through the real dialog still needs a manual check.
+ - Separately test the real **Open CSV…** and **Save summary…** dialogs on a disposable Windows desktop. Include cancel, Cyrillic names, existing destinations, reparse paths, two-PID and malformed imports, and a fixture currently open for writing. Do not use a game or a live capture.
+ 
+ Implementation references: [Win32 Open File dialog](https://learn.microsoft.com/windows/win32/api/commdlg/nf-commdlg-getopenfilenamew), [Win32 Save File dialog](https://learn.microsoft.com/windows/win32/api/commdlg/nf-commdlg-getsavefilenamew), [file handles](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew), [no-replace file rename](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_rename_info), and [PresentMon's v1 CSV format](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md). No collector is distributed or launched by this preview.
+diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
+--- a/src/native/csv_file.rs
++++ b/src/native/csv_file.rs
+@@ -122,6 +122,11 @@
+ pub enum SaveError { Location, Exists, Unwritable }
+ 
+ pub(super) unsafe fn pick_summary(w:HWND,title:&str,description:&str)->Result<Option<String>,SaveError> {
++    pick_summary_inner(w,title,description,|_|{})
++}
++
++unsafe fn pick_summary_inner(w:HWND,title:&str,description:&str,
++                             configure:impl FnOnce(&mut OpenDialog))->Result<Option<String>,SaveError> {
+     let mut buffer=[0u16;2048];
+     let suggested=utf16("FramePreset summary.txt");
+     buffer[..suggested.len()].copy_from_slice(&suggested);
+@@ -141,6 +146,7 @@
+     // OFN_NOTESTFILECREATE: the dialog itself must not create a file.
+     // Do not request a Windows overwrite prompt: replacement is never allowed.
+     dialog.flags=0x0008_0000|0x0000_0800|0x0000_0008|0x0200_0000|0x0010_0000|0x0001_0000;
++    configure(&mut dialog);
+     if GetSaveFileNameW(&mut dialog)==0 {
+         return if CommDlgExtendedError()==0 {Ok(None)}else{Err(SaveError::Unwritable)};
+     }
+@@ -226,7 +232,10 @@
+ 
+ /// An isolated packaged-GUI fixture. The app supplies all data and never
+ /// accepts a caller-selected test destination or uses its normal profile.
+-pub(super) struct SummaryFixture { path:PathBuf, pins:Vec<Owned>, created:[bool;3], pub choice:u8 }
++pub(super) struct SummaryFixture {
++    path:PathBuf, pins:Vec<Owned>, created:[bool;3], pub choice:u8,
++    #[cfg(test)] require_checked_cleanup:bool,
++}
+ impl SummaryFixture {
+     pub fn new()->Result<Self,SaveError>{
+         let path=std::env::temp_dir().join(format!("FramePreset-summary-test-{}",unique_tail()));
+@@ -238,7 +247,8 @@
+         fs::create_dir(&path).map_err(|_|SaveError::Unwritable)?;
+         let (_,pins)=destination(probe)?;
+         drop(parents);
+-        let mut fixture=Self{path,pins,created:[false;3],choice:0};
++        let mut fixture=Self{path,pins,created:[false;3],choice:0,
++            #[cfg(test)] require_checked_cleanup:false};
+         for (i,(name,bytes)) in [(INPUT,FIXTURE_CSV),(EXISTING,KEEP)].into_iter().enumerate(){
+             let mut file=fs::OpenOptions::new().create_new(true).write(true).open(fixture.path.join(name))
+                 .map_err(|_|SaveError::Unwritable)?;
+@@ -272,6 +282,10 @@
+ }
+ impl Drop for SummaryFixture {
+     fn drop(&mut self){
++        // The real-modal test checks its teardown result instead of masking
++        // an error or attempting a second path-based cleanup after failure.
++        #[cfg(test)]
++        if self.require_checked_cleanup{return;}
+         // Only fixed fixture names in this newly created isolated directory.
+         for (name,created) in [INPUT,EXISTING,OUTPUT].into_iter().zip(self.created){
+             if created {let _=fs::remove_file(self.path.join(name));}
+@@ -280,3 +294,152 @@
+         let _=fs::remove_dir(&self.path);
+     }
+ }
++
++#[cfg(test)]
++mod native_dialog_tests {
++    use super::*;
++    use crate::native::ffi::{GetWindowThreadProcessId,PostMessageW};
++    use std::{path::Path,thread::sleep,time::Duration};
++
++    #[link(name="user32")]
++    extern "system" { fn GetParent(child:HWND)->HWND; }
++
++    #[repr(C)]
++    struct NoticeHeader {sender:HWND,id:usize,code:u32}
++    #[repr(C)]
++    struct Notification {header:NoticeHeader,dialog:*const OpenDialog,file:*const u16}
++    const _: [();24]=[();offset_of!(Notification,dialog)];
++    const _: [();40]=[();size_of::<Notification>()];
++
++    #[derive(Default)]
++    struct Proof { initialized:bool, cancel_queued:bool }
++
++    unsafe extern "system" fn cancel_owned_dialog(child:HWND,msg:u32,_wparam:usize,lparam:isize)->usize {
++        if msg!=0x004e || lparam==0{return 0;} // WM_NOTIFY
++        // Other WM_NOTIFY payloads may only contain an NMHDR header.
++        if (*(lparam as *const NoticeHeader)).code as i32 != -601{return 0;} // CDN_INITDONE
++        let notice=&*(lparam as *const Notification);
++        if notice.dialog.is_null(){return 0;}
++        let dialog=GetParent(child);
++        let mut pid=0u32;
++        if dialog.is_null() || GetWindowThreadProcessId(dialog,&mut pid)==0 || pid!=std::process::id(){
++            return 0;
++        }
++        let proof=(*notice.dialog).data as *mut Proof;
++        if let Some(proof)=proof.as_mut(){
++            proof.initialized=true;
++            // Do not synthesize keyboard input or search other windows. This
++            // message goes only to the OS dialog that invoked this private hook.
++            proof.cancel_queued=PostMessageW(dialog,0x0111,2,0)!=0; // WM_COMMAND, IDCANCEL
++        }
++        0
++    }
++
++    fn plain_info(file:&Owned,directory:bool)->io::Result<FileInfo>{
++        let mut info:FileInfo=unsafe{zeroed()};
++        if unsafe{GetFileType(file.0)}!=1 || unsafe{GetFileInformationByHandle(file.0,&mut info)}==0 {
++            return Err(io::Error::last_os_error());
++        }
++        if info.attrs&(0x400|0x1000)!=0 || (info.attrs&0x10!=0)!=directory || (!directory&&info.links!=1){
++            return Err(io::Error::new(io::ErrorKind::InvalidData,"not a plain owned fixture path"));
++        }
++        Ok(info)
++    }
++
++    fn exclusive_delete_handle(path:&Path,directory:bool)->io::Result<Owned>{
++        let path=utf16(path.to_str().ok_or_else(||io::Error::from(io::ErrorKind::InvalidInput))?);
++        let access=0x0001_0000|if directory{0x80}else{0x8000_0000}; // DELETE + attrs or read
++        let flags=0x0020_0000|if directory{0x0200_0000}else{0}; // open reparse itself
++        let raw=unsafe{CreateFileW(path.as_ptr(),access,0,null_mut(),3,flags,null_mut())};
++        if raw.is_null() || raw as isize == -1{return Err(io::Error::last_os_error());}
++        Ok(Owned(raw))
++    }
++
++    fn delete_by_handle(file:&Owned)->io::Result<()>{
++        let dispose=1u8; // FILE_DISPOSITION_INFO.DeleteFile is a BOOLEAN.
++        if unsafe{SetFileInformationByHandle(file.0,4,(&dispose as *const u8).cast(),1)}==0{
++            return Err(io::Error::last_os_error());
++        }
++        Ok(())
++    }
++
++    fn retry_transient<T>(mut op:impl FnMut()->io::Result<T>)->io::Result<T>{
++        for _ in 0..10{
++            match op(){
++                Err(e) if matches!(e.raw_os_error(),Some(16|32|33))=>sleep(Duration::from_millis(50)),
++                result=>return result,
++            }
++        }
++        op()
++    }
++
++    fn check_cleanup<T>(stage:&str,result:io::Result<T>)->T {
++        result.unwrap_or_else(|e|panic!("FRAMEPRESET_DIALOG_CLEANUP stage={stage} win32={}",e.raw_os_error().unwrap_or(0)))
++    }
++
++    fn clean_fixture(fixture:&mut SummaryFixture){
++        assert_eq!(fixture.created,[true,true,false],"unexpected fixture ownership state");
++        assert!(fixture.check(None),"cancellation changed the synthetic folder");
++        for (stage,name,wanted) in [("input",INPUT,FIXTURE_CSV),("sentinel",EXISTING,KEEP)]{
++            check_cleanup(stage,retry_transient(||{
++                let mut file=exclusive_delete_handle(&fixture.path.join(name),false)?;
++                let info=plain_info(&file,false)?;
++                if info.size_hi!=0 || info.size_lo as usize!=wanted.len(){
++                    return Err(io::Error::from(io::ErrorKind::InvalidData));
++                }
++                let mut bytes=vec![0;wanted.len()];
++                file.read_exact(&mut bytes)?;
++                if bytes!=wanted{return Err(io::Error::from(io::ErrorKind::InvalidData));}
++                delete_by_handle(&file)
++            }));
++        }
++        let no_other_entries=check_cleanup("empty-directory",fs::read_dir(&fixture.path)
++            .and_then(|mut items|items.next().transpose().map(|one|one.is_none())));
++        assert!(no_other_entries,"unexpected content remains; refusing directory cleanup");
++        let own=fixture.pins.pop().expect("pinned directory");
++        let old=check_cleanup("directory-identity",plain_info(&own,true));
++        drop(own); // Keep the ancestors pinned, release only the directory being removed.
++        check_cleanup("directory",retry_transient(||{
++            let file=exclusive_delete_handle(&fixture.path,true)?;
++            let info=plain_info(&file,true)?;
++            if (info.volume,info.index_hi,info.index_lo)!=(old.volume,old.index_hi,old.index_lo){
++                return Err(io::Error::from(io::ErrorKind::InvalidData));
++            }
++            // Non-recursive. The kernel refuses if an unexpected entry appeared.
++            delete_by_handle(&file)
++        }));
++        check_cleanup("verify-absence",match fs::symlink_metadata(&fixture.path){
++            Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),
++            Err(e)=>Err(e),
++            Ok(_)=>Err(io::Error::from(io::ErrorKind::AlreadyExists)),
++        });
++    }
++
++    #[test]
++    #[ignore="requires a disposable interactive Windows desktop and 30-second outer watchdog"]
++    fn native_save_dialog_cancels_without_writes(){
++        let original=std::env::current_dir().expect("original process directory");
++        let mut fixture=SummaryFixture::new().unwrap();
++        fixture.require_checked_cleanup=true;
++        let temp=std::env::temp_dir();
++        assert_eq!(fixture.path.parent(),Some(temp.as_path()),"use the isolated Temp parent");
++        // Shell browsing must not acquire a handle on the short-lived sentinel directory.
++        let initial=utf16(temp.to_str().expect("local Temp path"));
++        let mut proof=Proof::default();
++        let result=unsafe{
++            pick_summary_inner(null_mut(),"FramePreset Save Dialog Check","Text files",|dialog|{
++                dialog.flags|=0x20; // OFN_ENABLEHOOK, test binary only.
++                dialog.initial=initial.as_ptr();
++                dialog.hook=cancel_owned_dialog as *const () as Handle;
++                dialog.data=(&mut proof as *mut Proof) as isize;
++            })
++        };
++        // The test runner executes this exact test alone; restore its cwd before deleting anything.
++        if check_cleanup("cwd-read",std::env::current_dir())!=original{
++            check_cleanup("cwd-restore",std::env::set_current_dir(&original));
++        }
++        assert!(proof.initialized&&proof.cancel_queued,"the real Save dialog did not initialize");
++        assert_eq!(result,Ok(None),"system cancellation returned a selection or an error");
++        clean_fixture(&mut fixture);
++    }
++}

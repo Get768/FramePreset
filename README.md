@@ -1,69 +1,37 @@
-# FramePreset
+# FramePreset Rust Preview
 
-Game graphics presets and an FPS overlay for Windows. Pick a game, compare the proposed config edits, and decide whether to apply them. FramePreset keeps the original file so you can put it back.
+A separate native rewrite of FramePreset, not an update to the Python installer. This preview has no embedded browser, Python runtime or Cargo dependencies. Its Win32 interface uses ordinary keyboard-accessible controls and a small GDI HUD.
 
-## Quick start
+- **Start overlay** opens an external, non-activating Windows panel with measured CPU and physical memory usage. It follows the active app's monitor while leaving the last position in place when FramePreset or the desktop has focus. It does not collect window captions, read application memory, or request elevation.
+- Live monitoring is system-only: missing values are shown as dashes. **Open CSV…** imports a local PresentMon v1 recording without starting a collector or changing the file. The recording screen labels FPS and frame times as historical and never sends them to the live HUD. After a successful import, **Save summary…** writes a local text report to a new name you select. It never replaces an existing file.
+- If a CSV includes several process IDs, enter the desired **CSV process ID** and choose **Apply PID**. Files being written, redirected locations and files over 64 MiB are not accepted. The preview does not edit game settings or supply the Python application's configuration profiles.
+- **Steam** opens a read-only library view. Scan the locally configured Steam client or choose one library folder. Results are catalog entries, not permission to change a game.
+- Select a verified **Frostpunk 2 (Steam)** row to open the read-only preset preview. Choose a preset and **Preview changes** to see current and proposed values with line numbers. No apply action is available and the preview does not predict an FPS gain.
+- The selector switches among English, Russian, Spanish, Brazilian Portuguese, German, French, Simplified Chinese, Japanese, Turkish and Polish . An explicit selector choice is saved in the Rust preview’s own Windows preference folder. Startup uses a saved choice, then your first supported Windows display language, then English.
+- The copper startup pulse is decorative, lasts at most 400 ms and is skipped when Windows disables client-area animation. The window and controls are ready without it.
+- Protected or exclusive fullscreen surfaces may not display an external overlay.
 
-Extract the entire ZIP and run **FramePreset.cmd**. The source distribution requires an installed **64-bit CPython 3.11 or later with Tcl/Tk**. It has no pip dependencies. If the Windows `py` launcher is not registered, open PowerShell in the extracted folder and use the path to your Python installation:
+## Build and validate
+
+Windows x64, Rust 1.85+ and the MSVC C++ build tools:
 
 ```powershell
-& "C:\Path\To\Python\python.exe" -E -s -B -m aethertune
+cargo test --offline
+cargo build --offline --release --target x86_64-pc-windows-msvc
+$exe = Join-Path $PWD 'target/x86_64-pc-windows-msvc/release/FramePreset.exe'
+$p = Start-Process $exe -ArgumentList '--gui-smoke' -PassThru
+if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'GUI smoke timed out' }
+if ($p.ExitCode) { throw "GUI smoke failed: $($p.ExitCode)" }
 ```
 
-Choose **Try a sample** on the dashboard. Select **Balanced** or **Competitive**, inspect the diff, and choose **Back up and apply**. Restore the file from **Backup history**. This exercise runs entirely on a sample file; it does not touch any installed game.
+The smoke opens the real window and runs the normal overlay command. It checks layered/no-activate/transparent style bits, observable RAM, and closes both windows. It does not launch a game, capture FPS, enable a service, or use real keystrokes. For an independent focus test in an isolated Windows session, --foreground-smoke PID_A PID_B requires two caller-owned fixture windows to become foreground in that order. It reads no titles, writes no report, and exits nonzero after a bounded timeout.
 
-## Interface language
+On a non-Windows host, `cargo test --offline` and `cargo run --offline -- --self-test` exercise layout, animation, CPU/RAM arithmetic and monitor placement. `cargo check --offline --release --target x86_64-pc-windows-gnu` also validates the Win32 source against the installed target. This does not substitute for native execution.
 
-Open **Settings → Interface language** and choose **Save**. FramePreset remembers the selection on the current computer and redraws immediately. The default follows your preferred Windows display language when supported; if none match, the app uses US English.
+For an offline parser/chart check, run --csv-self-test. On Windows, --csv-gui-smoke <absolute-path-to-examples/synthetic-frames.csv> exercises the same local-file validation, worker and native recording renderer without opening the modal picker. The example is synthetic.
 
-The interface supports English, Russian, Spanish, Brazilian Portuguese, German, French, Simplified Chinese, Japanese, Turkish, and Polish. The repository and CLI are in English. Native Windows dialog controls, game names, config keys, file paths and diagnostics from external tools keep their original language or spelling.
+Use --steam-self-test from the source directory to scan the synthetic fixture. On Windows, --steam-gui-smoke <absolute-path-to-examples/steam-fixture> exercises the same worker and native list without reading your installed Steam client.
 
-## What you can do
+The Windows --preset-gui-smoke command verifies the normal before/after renderer using built-in synthetic rows; it does not read Local AppData or an installed game. See [Frostpunk 2 preview scope](docs/FROSTPUNK-PREVIEW.md).
 
-- **Check the PC.** Inspect the CPU, GPU, memory, disks and display. Watch live CPU/RAM readings and available sensors. A dash means no reading. [Hardware and game discovery](docs/inventory-and-discovery.md).
-- **Tune a supported game.** Four graphics presets adjust settings already recorded by **Frostpunk 2 (Steam)**. **Hollow Knight (Steam)** exposes a manual Unity job-worker limit. Other titles are monitor-only; matching an engine name does not authorize edits. The read-only inspector also handles JSON, XML, INI/CFG and simple YAML. [Profiles, file formats and rollback](docs/CONFIGS.md).
-- **Start the HUD with one click.** Choose **Start overlay** and switch to a game or desktop app. FramePreset draws its own external HUD and follows the active window without asking for a PID. An available, verified **PresentMon Console x64 2.3.1 or 2.6.1** can supply FPS, lows and frame times; without it or without valid frames, the HUD shows available system metrics only. Use windowed or borderless applications. The HUD follows the foreground app to its monitor. Protected or exclusive fullscreen surfaces may not display the HUD. CSV playback is separate from live capture. [Capture and metric definitions](docs/TELEMETRY.md).
-- **Use a temporary power plan.** Select an existing Windows plan. FramePreset records the previous one before switching. If another program later changes the plan, automatic rollback stops instead of overwriting that choice.
-
-FramePreset does not inject code into games, change drivers or registry keys, stop services, or purge shader caches. It cannot guarantee that a publisher allows overlays. It does not force upscalers or frame generation into games that do not support them. Local preferences and backups live under `%LOCALAPPDATA%\FramePreset`.
-
-## Architecture
-
-```
-FramePreset.cmd                   Windows launcher
-aethertune/__main__.py            Desktop and diagnostic entry points
-aethertune/ui.py, theme.py        Dashboard, navigation and settings
-aethertune/i18n.py, locales/      Locale selection and UTF-8 message catalogs
-aethertune/workbench.py           Game library, config review and rollback UI
-aethertune/capture_ui.py          One-click HUD and recorded trace controls
-aethertune/auto_capture.py        Foreground detection and owned collector lifecycle
-aethertune/graphs.py              Measured-sample chart geometry
-aethertune/hardware.py            Win32, DXGI, CIM and optional sensors
-aethertune/games.py               Launcher manifests and engine evidence
-aethertune/configs.py             Profiles, validation, backups and restoration
-aethertune/telemetry.py           PresentMon input and frame statistics
-aethertune/overlay.py             External HUD and global shortcuts
-aethertune/power.py, state.py     Power-session journal and local preferences
-tests/                           Isolated regression tests
-tools/                           Optional packaging, icon generator and GUI smoke
-```
-
-## Verification
-
-```console
-python -B -m aethertune --diagnose
-python -B -m unittest discover -s tests -v
-python -B -m aethertune --analyze-csv examples/synthetic-frames.csv
-python -B -m aethertune --gui-smoke  # Requires a desktop display
-```
-
-Portable logic, UI handlers and CLI commands were verified on Linux. The example trace is synthetic, not a PC benchmark. A visible Windows UI, live ETW and real games still need a native test. [Verification scope](docs/QA.md). This download contains source and a launcher, not a standalone executable; see [optional Windows packaging](docs/PACKAGING-WINDOWS.md).
-
-## Third-Party Projects and Documentation
-
-- [Intel PresentMon](https://github.com/GameTechDev/PresentMon) supplies the optional external console collector. FramePreset uses its documented [console and CSV interface](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md) and checks the published executable digests for [2.3.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1) and [2.6.1](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1). PresentMon code and binaries are not bundled.
-- [CPython](https://github.com/python/cpython), [tkinter](https://docs.python.org/3/library/tkinter.html) and [Tcl/Tk](https://www.tcl.tk/) provide the interpreter and desktop widgets. This source distribution includes none of their binaries. An optional portable build retains the official runtime's [licenses and notices](https://docs.python.org/3/license.html).
-- [Epic's scalability reference](https://dev.epicgames.com/documentation/en-us/unreal-engine/scalability-reference-for-unreal-engine) and [Unity's command-line reference](https://docs.unity3d.com/2021.1/Documentation/Manual/CommandLineArguments.html) informed the supported settings. No engine code is included.
-- Microsoft documents the Windows APIs used here: [DXGI adapter descriptions](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_adapter_desc1), [extended window styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles), [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey), [powercfg](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options), and [preferred UI languages](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserpreferreduilanguages).
-
-FramePreset's own code and documentation: [MIT License](LICENSE), Copyright (c) 2026 Get768. Third-party components retain their own licenses. Product names and links do not imply endorsement.
+See [language preferences and isolated restart testing](docs/PREFERENCES.md) and [parity and measurement gates](docs/PARITY.md). FramePreset's code and original assets are under the [MIT License](LICENSE).

@@ -1,0 +1,25 @@
+# Parity and resource measurements
+
+The Rust preview has a working dashboard and system-only external overlay. Do not replace FramePreset 0.9.3 with it until these gates close:
+
+| Gate | Native Rust preview | Acceptance before release |
+| --- | --- | --- |
+| Desktop UX and HUD | Dashboard, startup motion, one button, live foreground and system data | Native clean Windows launch, focus/click-through tests across two ordinary apps, secondary monitors and common DPI settings; keyboard-only and reduced motion |
+| Frame data | Read-only native CSV import, a historical frame-time chart and explicit no-overwrite text summary export. Live HUD is system-only. | Verify the native Open and Save dialogs, local-drive validation, file-lock behavior, encodings and multi-PID selection on Windows. Port and verify optional pinned live capture separately |
+| Profiles and backups | Explicit read-only Frostpunk 2 Steam preview with exact proposed scalar values; no Apply or Restore action | Preserve existing verification, port other game adapters only after review, verify immutable backup validation, conflict detection and restartable rollback before enabling any writes |
+| Localization | Ten catalogs for dashboard, HUD and recording controls; runtime switch with a separate saved locale | Localize future tools and verify wide/CJK layouts on Windows |
+| Inventory and discovery | CPU/RAM plus an opt-in, read-only Steam inventory | Verify Steam client/library discovery on Windows; additional launchers, config inspectors and verified sensors remain separate |
+| Packaging | Buildable standalone source | Run clean Windows installer/uninstaller checks; do not overwrite existing user backups or state |
+
+## Apples-to-apples benchmark
+
+Use the same interactive Windows machine, user, DPI, power scheme, OS build and foreground workload, ideally without other active applications. Configure neither build to capture frames: both runs must be dashboard idle or only the system HUD. Launch installed **release** builds, not development Python vs optimized Rust. The harness changes the child process's `LOCALAPPDATA` to a new temporary directory so the prior app's existing configuration isn't used. It does not start a game or configure a collector.
+
+```powershell
+./tools/compare-windows.ps1 -BaselineExe C:\Bench\Python\FramePreset.exe -RustExe C:\Bench\Rust\FramePreset.exe -Mode Dashboard -Repeats 3 -Report dashboard.json
+./tools/compare-windows.ps1 -BaselineExe C:\Bench\Python\FramePreset.exe -RustExe C:\Bench\Rust\FramePreset.exe -Mode Hud -Repeats 3 -Report hud.json
+```
+
+Each run records time to a visible main window and a message-idle process, five seconds of settling, then six private-working-set samples over about 30 seconds and the process CPU-time delta. It also records private bytes and the executable hashes, not percentages of memory reduction. Launch order alternates. For the HUD trial, the harness invokes each build's own Start control through Windows UI Automation and verifies the Stop control. If either build does not expose that control or was supplied with a bundled collector, it refuses the HUD comparison instead of comparing different workloads. It does not claim cold disk-cache startup, power draw, total system overhead or game FPS. Compare the median run, variability and shared host details; keep any numbers separate from static executable size.
+
+Sources: [Rust Windows target support](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html), [Win32 window styles](https://learn.microsoft.com/windows/win32/winmsg/extended-window-styles), [Win32 system times](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes), and [physical memory status](https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex).
