@@ -1,0 +1,35 @@
+name: Compare stock and FramePreset Save-dialog cancellation
+on:
+  push:
+    branches: [rust-save-dialog-fixture]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-rust-save-dialog-fixture
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-save-dialog-fixture'
+    runs-on: windows-2025
+    timeout-minutes: 9
+    steps:
+      - name: Check out the selected reviewed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare controlled native Cancel and isolated metadata
+        shell: pwsh
+        run: ./tools/windows/save-dialog-control/compare.ps1
+      - name: Upload the synthetic metadata receipt only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: FramePreset-Windows-Save-Dialog-Control-Receipt
+          path: dist/save-dialog-control/receipt.json
+          if-no-files-found: error
+          retention-days: 7
