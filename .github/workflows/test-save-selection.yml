@@ -21,7 +21,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Select a fresh Unicode filename in the actual dialog
         shell: pwsh
         run: ./tools/windows/save-dialog-control/test-selection.ps1

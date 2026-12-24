@@ -8,10 +8,10 @@ if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitec
     $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or -not $env:RUNNER_TEMP) { throw 'HOST_GUARD' }
 $repository=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $base='1f0fccf19d573639a92f27ede533a3a8599436ca'
-$priorSelection='8ae77887523f82461f4e5d8cbab16564737b40a3'
+$priorSelection='ec068bbd18f04ce7f4e943af6b67038a4d4c68d5'
 $pin='1.85.1-x86_64-pc-windows-msvc'; $target='x86_64-pc-windows-msvc'
 $cancelPin='f351142b8130f67a68f66c0f8435c697d376e25ace9644f1e761232350ab6935'
-$selectionPin='e19b69dfc55f10e5690bd0873b91af44502d4b51c4bb0731e52aa4d68f14009e'
+$selectionPin='863c1c335b5ab7168620f67f36d3395a73bb3345ae2278612ba30a15f92b62ef'
 $appTest='native::csv_file::native_dialog_tests::native_save_dialog_selects_owned_unicode_output'
 $reportDir=Join-Path $repository 'dist/save-selection-fixture'
 if (Test-Path -LiteralPath $reportDir) { throw 'RECEIPT_EXISTS' }
@@ -44,10 +44,10 @@ function Run-Selection([string]$File,[string]$Directory,[hashtable]$Environment)
         }
         $out=$stdout.GetAwaiter().GetResult(); $err=$stderr.GetAwaiter().GetResult()
         if ($out.Length -gt 16384 -or $err.Length -gt 16384) { throw 'OWN_PROCESS_OUTPUT_LIMIT' }
-        $positive=@('BEFORE_ACTUAL_DIALOG','OWN_DIALOG_INITDONE','OWN_FOLDER_AND_FILENAME_VERIFIED',
+        $positive=@('BEFORE_ACTUAL_DIALOG','OWN_DIALOG_INITDONE','OWN_ABSOLUTE_DESTINATION_VERIFIED',
             'OWN_SAVE_BUTTON_CLICK_QUEUED','OWN_DIALOG_FILEOK','ACTUAL_DIALOG_RETURNED',
             'ACTUAL_SELECTION_PATH_VERIFIED','NATIVE_WRITER_BYTES_VERIFIED','OWNED_FIXTURE_TORN_DOWN')
-        $negative=@('FILENAME_READBACK_FAILED','OWN_FOLDER_READBACK_FAILED','OWN_SAVE_BUTTON_NOT_ENABLED',
+        $negative=@('DESTINATION_READBACK_FAILED','OWN_SAVE_BUTTON_NOT_ENABLED',
             'OWN_SAVE_BUTTON_QUEUE_FAILED','OWN_MODAL_TIMER_FAILED','OWN_UI_READY_QUEUE_FAILED','OWN_DIALOG_TIMER_CANCEL')
         $phaseMatches=[regex]::Matches($err,'(?m)^FRAMEPRESET_SELECTION_PHASE=([A-Z_]{1,52})\r?$')
         $phases=@($phaseMatches | ForEach-Object {$_.Groups[1].Value})
@@ -114,7 +114,7 @@ try {
         [void](Read-Pin (Join-Path $copied $native) '0295e3661089ac01709b6cb8d9ffae6c0c52e5a587906523a04c039e6c98fa0e' 23000)
         [void](Start-Checked $git @('apply','--check',$selection) $copied 15 @{})
         [void](Start-Checked $git @('apply',$selection) $copied 15 @{})
-        [void](Read-Pin (Join-Path $copied $native) '6bb0ddad492ae7a9aa411e364f5672f8f9d6a838d8ae912df5b661db601a4fee' 34000)
+        [void](Read-Pin (Join-Path $copied $native) 'd55d28bd57a01d4dc6e878e45b54528adbdf5a7d93585497f411379a31d599aa' 34000)
         [void](Read-Pin (Join-Path $copied $doc) '2608271b0b18d68b714ee9bb9582767b8a8e90e73d37dd03705bb7e20c0dc40e' 5000)
         $stage='compiler'
         $rustup=(Get-Command rustup.exe -CommandType Application | Select-Object -First 1).Source

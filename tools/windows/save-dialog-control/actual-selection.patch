@@ -1,7 +1,7 @@
 diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
 --- a/src/native/csv_file.rs
 +++ b/src/native/csv_file.rs
-@@ -442,4 +442,179 @@
+@@ -442,4 +442,173 @@
          assert_eq!(result,Ok(None),"system cancellation returned a selection or an error");
          clean_fixture(&mut fixture);
      }
@@ -11,8 +11,6 @@ diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
 +    const WM_SELECTION_READY:u32=0x8047;
 +    const TEST_TIMER:usize=0x5a31;
 +    const IDOK:i32=1;
-+    const CDM_GETSPEC:u32=0x0464;
-+    const CDM_GETFOLDERPATH:u32=0x0466;
 +    const CDM_SETCONTROLTEXT:u32=0x0468;
 +    const EDT1:i32=0x0480;
 +    const CMB13:i32=0x047c;
@@ -21,6 +19,7 @@ diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
 +    #[link(name="user32")]
 +    extern "system"{
 +        fn GetDlgItem(parent:HWND,id:i32)->HWND;
++        fn GetWindowTextW(window:HWND,text:*mut u16,capacity:i32)->i32;
 +        fn IsWindowEnabled(window:HWND)->i32;
 +    }
 +
@@ -41,14 +40,6 @@ diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
 +        count>0&&String::from_utf16(&class[..count as usize]).is_ok_and(|s|
 +            allowed.iter().any(|name|name.eq_ignore_ascii_case(&s)))
 +    }
-+    unsafe fn dialog_text(dialog:HWND,message:u32)->Option<String>{
-+        let mut text=[0u16;2048];
-+        let count=SendMessageW(dialog,message,text.len(),text.as_mut_ptr() as isize);
-+        if count<=0||count as usize>text.len(){return None;}
-+        let end=text.iter().position(|v|*v==0)?;
-+        if end==0{return None;}
-+        String::from_utf16(&text[..end]).ok()
-+    }
 +    fn same_owned_folder(test:&str,owned:&str)->bool{
 +        fn trim(s:&str)->&str {s.strip_prefix(r"\\?\").unwrap_or(s).trim_end_matches('\\')}
 +        trim(test).eq_ignore_ascii_case(trim(owned))
@@ -61,20 +52,23 @@ diff --git a/src/native/csv_file.rs b/src/native/csv_file.rs
 +    unsafe fn prepare_owned_selection(dialog:HWND,proof:*mut SelectionProof){
 +        // Do not retain any borrow into the hook state across synchronous messages.
 +        let folder=(*proof).folder.clone();
-+        let filename=utf16(TARGET_NAME);
++        // The shell can restore a different initial folder. Type the full
++        // owned destination and read the actual same-process control.
++        let full=Path::new(&folder).join(TARGET_NAME);
++        let Some(full)=full.to_str() else {cancel_selection(dialog,"DESTINATION_READBACK_FAILED");return;};
++        let filename=utf16(full);
 +        for id in [EDT1,CMB13] {
 +            let edit=GetDlgItem(dialog,id);
 +            if !owned_window(edit)||!class_is(edit,&["Edit","ComboBox","ComboBoxEx32"]){continue;}
 +            let _=SendMessageW(dialog,CDM_SETCONTROLTEXT,id as usize,filename.as_ptr() as isize);
-+            if dialog_text(dialog,CDM_GETSPEC).as_deref()==Some(TARGET_NAME){
++            let mut shown=[0u16;2048];
++            let n=GetWindowTextW(edit,shown.as_mut_ptr(),shown.len() as i32);
++            if n>0 && n as usize==filename.len()-1 && shown[..n as usize]==filename[..n as usize]{
 +                (*proof).readback=true; break;
 +            }
 +        }
-+        if !(*proof).readback{cancel_selection(dialog,"FILENAME_READBACK_FAILED");return;}
-+        if !dialog_text(dialog,CDM_GETFOLDERPATH).is_some_and(|s|same_owned_folder(&s,&folder)){
-+            cancel_selection(dialog,"OWN_FOLDER_READBACK_FAILED"); return;
-+        }
-+        emit_phase("OWN_FOLDER_AND_FILENAME_VERIFIED");
++        if !(*proof).readback{cancel_selection(dialog,"DESTINATION_READBACK_FAILED");return;}
++        emit_phase("OWN_ABSOLUTE_DESTINATION_VERIFIED");
 +        let button=GetDlgItem(dialog,IDOK);
 +        if !owned_window(button)||!class_is(button,&["Button"])||IsWindowEnabled(button)==0{
 +            cancel_selection(dialog,"OWN_SAVE_BUTTON_NOT_ENABLED"); return;
