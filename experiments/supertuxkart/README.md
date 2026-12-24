@@ -20,3 +20,9 @@ open the user's normal config. Test offline without an account.
 Upstream references: the [config writer and version](https://github.com/supertuxkart/stk-code/blob/1.5/src/config/user_config.cpp)
 and [Video settings](https://github.com/supertuxkart/stk-code/blob/1.5/src/config/user_config.hpp).
 No upstream code or game assets are bundled.
+
+The separate read-only archive checker pins the portable ZIP's size and digest
+from the [upstream GitHub release](https://github.com/supertuxkart/stk-code/releases/tag/1.5).
+It does not download, extract or launch anything. Use it only with an open,
+private archive that no other process can modify; this is not a general
+safe extractor. Tests use synthetic ZIPs, not the full game archive.
