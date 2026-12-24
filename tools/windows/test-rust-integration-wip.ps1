@@ -65,10 +65,20 @@ function Confirm-ExactAppTree {
         $actual = (git write-tree).Trim()
         if ($LASTEXITCODE -ne 0 -or $actual -cne $appTree) { throw 'Combined app source tree is not the reviewed seal.' }
     } finally { Remove-Item Env:GIT_INDEX_FILE }
-    git update-index --refresh
-    if ($LASTEXITCODE -ne 0) { throw 'Checkout file bytes differ from the index.' }
-    git diff-files --quiet --
-    if ($LASTEXITCODE -ne 0) { throw 'Checkout file bytes differ from the index.' }
+    # Check the on-disk bytes against the exact stage-0 blobs. Checkout uses
+    # LF regardless of the image defaults; a stat/auto-CRLF refresh is not proof.
+    $entries = @(git -c core.quotePath=false ls-files --stage)
+    if ($LASTEXITCODE -ne 0 -or $entries.Count -lt 1) { throw 'Could not enumerate the reviewed checkout.' }
+    foreach ($entry in $entries) {
+        if ($entry -cnotmatch '^100(?:644|755) ([0-9a-f]{40}) 0\t([^"\r\n\t]+)$') {
+            throw 'Unexpected entry in the reviewed checkout.'
+        }
+        $expectedBlob = $Matches[1]; $trackedPath = $Matches[2]
+        $actualBlob = (git hash-object --no-filters -- $trackedPath).Trim()
+        if ($LASTEXITCODE -ne 0 -or $actualBlob -cne $expectedBlob) {
+            throw 'Checkout file bytes differ from the index.'
+        }
+    }
 }
 function Sha([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
