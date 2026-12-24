@@ -1,0 +1,35 @@
+name: Verify actual Save selection in FramePreset
+on:
+  push:
+    branches: [rust-integrated-save-wip]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-rust-integrated-save-wip
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-integrated-save-wip'
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - name: Check out the selected reviewed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Select a fresh Unicode filename in the actual dialog
+        shell: pwsh
+        run: ./tools/windows/save-dialog-control/test-selection.ps1
+      - name: Upload the synthetic selection receipt only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: FramePreset-Integrated-Real-Save-Selection-Receipt
+          path: dist/save-selection-fixture/receipt.json
+          if-no-files-found: error
+          retention-days: 7
