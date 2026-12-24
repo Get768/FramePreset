@@ -28,7 +28,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Verify the exact combined native source
         shell: pwsh
         run: ./tools/windows/test-rust-integration-wip.ps1

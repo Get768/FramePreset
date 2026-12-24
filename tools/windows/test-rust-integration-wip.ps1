@@ -30,13 +30,15 @@ $work = Join-Path $runTemp ('Rust integration verification ' + [Guid]::NewGuid()
 $report = Join-Path $work 'foreground-receipt.json'
 $target = 'x86_64-pc-windows-msvc'
 $pin = '1.85.1-' + $target
-$appTree = '73461948e7641124800223fba7274eb1d827b260'
+$appTree = 'd2d34eab0bb46d2138c8dcaefc3fee9c09699b14'
 $base = '7cfc34e0c2f389cffbcd8a25c6bd3037140cdae2'
 $baseTree = 'aa24a858ceb8234e67f204102f68871c2e35b56d'
 $first = 'dfe16a8f77e754b3c821bb38e3be566f59ce1cba'
 $firstTree = 'a6ff5f683d0427c8257058dde52c2c02cabb3992'
 $rawFix = '85a43567324e3341371ca7271ed75e17d0169331'
 $rawFixTree = '60ef90c9da260928d496f50db8ba962c818b5635'
+$accepted = '62a114b623b16292fbfa0b5ecb1e143ae7501c31'
+$acceptedTree = 'b5da6779556640f87172a35057aa64db46fc2b4d'
 $baseDriverBlob = 'c3d5cd524606d8bdd1dc6241d43cbde4a84e7a8e'
 $receipt = [ordered]@{
     schema = 1; status = 'failed'; code = 'PREPARE'; commit = $head; app_source_tree = $appTree
@@ -55,13 +57,13 @@ function Confirm-ExactAppTree {
     $receipt.code = 'SOURCE_ANCESTRY'
     # The sealed app base is not the immediate parent after test-only fixes.
     foreach ($pair in @(@{commit=$base;expectedTree=$baseTree},@{commit=$first;expectedTree=$firstTree},
-                        @{commit=$rawFix;expectedTree=$rawFixTree})) {
+                        @{commit=$rawFix;expectedTree=$rawFixTree},@{commit=$accepted;expectedTree=$acceptedTree})) {
         $revisionTree = (git rev-parse "$($pair.commit)^{tree}").Trim()
         if ($LASTEXITCODE -ne 0 -or $revisionTree -cne $pair.expectedTree) {
             throw 'Unexpected pinned ancestry tree.'
         }
     }
-    foreach ($edge in @(@{child=$head;parent=$rawFix},@{child=$rawFix;parent=$first},
+    foreach ($edge in @(@{child=$head;parent=$accepted},@{child=$accepted;parent=$rawFix},@{child=$rawFix;parent=$first},
                         @{child=$first;parent=$base})) {
         $parents = (git show -s --format=%P $edge.child).Trim()
         if ($LASTEXITCODE -ne 0 -or $parents -cne $edge.parent) {
@@ -80,7 +82,7 @@ function Confirm-ExactAppTree {
         $rawFixChanges[0] -cne ($modified + 'tools/windows/test-rust-integration-wip.ps1')) {
         throw 'The first accepted infrastructure change must only touch the test launcher.'
     }
-    $ancestryFixChanges = @(git -c core.quotePath=false diff --no-renames --name-status $rawFix $head --)
+    $ancestryFixChanges = @(git -c core.quotePath=false diff --no-renames --name-status $rawFix $accepted --)
     $known = @(($modified + '.github/workflows/test-rust-integration-wip.yml'),
                ($modified + 'tools/windows/test-rust-integration-wip.ps1'))
     if ($LASTEXITCODE -ne 0 -or $ancestryFixChanges.Count -ne $known.Count -or
@@ -88,6 +90,12 @@ function Confirm-ExactAppTree {
         throw 'Only the reviewed test workflow and launcher may change after the accepted correction.'
     }
 
+    $comparisonChanges = @(git -c core.quotePath=false diff --no-renames --name-status $accepted $head --)
+    $comparisonScope = $known + @($modified + 'src/frame_analysis/compare.rs')
+    if ($LASTEXITCODE -ne 0 -or $comparisonChanges.Count -ne $comparisonScope.Count -or
+        @($comparisonChanges | Where-Object { $_ -cnotin $comparisonScope }).Count -ne 0) {
+        throw 'Only the reviewed comparison patch and test files may change.'
+    }
     $receipt.code = 'SOURCE_APP_TREE'
     # Reconstruct the sealed app-only tree without modifying the checkout/index.
     $env:GIT_INDEX_FILE = Join-Path $work 'app-only.git-index'
