@@ -1,6 +1,8 @@
 //! Test-only experiment. All mutable paths are fixed names in our newly created
 //! private fixture directory. No constructor accepts a user path.
 use super::{plan_bytes, Preset, MAX_BYTES};
+use framepreset_stk_preview_experiment as stk;
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::path::{Component, Path, PathBuf};
@@ -8,7 +10,51 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const JOURNAL_MAX: usize = 2 * MAX_BYTES + 96;
-const MAGIC: &[u8; 8] = b"FPFXTX1\0";
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind { Ini, Stk }
+impl Kind {
+    fn magic(self) -> &'static [u8; 8] {
+        match self { Self::Ini => b"FPFXTX1\0", Self::Stk => b"FPSTKX1\0" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Profile { Ini(Preset), Stk(stk::Preset) }
+impl Profile {
+    fn kind(self) -> Kind {
+        match self { Self::Ini(_) => Kind::Ini, Self::Stk(_) => Kind::Stk }
+    }
+    fn code(self) -> u8 {
+        match self {
+            Self::Ini(preset) => preset as u8,
+            Self::Stk(stk::Preset::Balanced) => 0,
+            Self::Stk(stk::Preset::Performance) => 1,
+        }
+    }
+    fn decode(kind: Kind, code: u8) -> Option<Self> {
+        match (kind, code) {
+            (Kind::Ini, 0) => Some(Self::Ini(Preset::MaxFps)),
+            (Kind::Ini, 1) => Some(Self::Ini(Preset::Balanced)),
+            (Kind::Ini, 2) => Some(Self::Ini(Preset::Potato)),
+            (Kind::Ini, 3) => Some(Self::Ini(Preset::Visual)),
+            (Kind::Stk, 0) => Some(Self::Stk(stk::Preset::Balanced)),
+            (Kind::Stk, 1) => Some(Self::Stk(stk::Preset::Performance)),
+            _ => None,
+        }
+    }
+    fn proposal(self, before: &[u8], path: PathBuf) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Ini(preset) => {
+                let plan = plan_bytes(before.to_vec(), path, preset).map_err(|_| Err::StalePreview)?;
+                Ok(plan.changed().then_some(plan.after_bytes))
+            }
+            Self::Stk(preset) => {
+                let preview = stk::preview(before, preset).map_err(|_| Err::StalePreview)?;
+                Ok(match preview.proposed { Cow::Owned(bytes) => Some(bytes), Cow::Borrowed(_) => None })
+            }
+        }
+    }
+}
 const FIXTURE: &[u8] = b"; synthetic fixture only\r\n[ScalabilityGroups]\r\nsg.ShadowQuality=+003 ; keep\nsg.ViewDistanceQuality=0\rOther=no-change";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,14 +84,14 @@ struct Id(u64, u64);
 #[derive(Debug)]
 struct Snapshot { id: Id, bytes: Vec<u8> }
 #[derive(Debug)]
-struct Ticket { fixture: u128, before: Snapshot, after: Vec<u8>, preset: Preset }
+struct Ticket { fixture: u128, before: Snapshot, after: Vec<u8>, profile: Profile }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 enum Phase { Prepared = 1, Applied = 2, UndoIntent = 3, Undone = 4 }
 #[derive(Debug)]
 struct Record {
-    phase: Phase, seq: u128, preset: Preset, before: Snapshot, after: Snapshot, undo_id: Option<Id>,
+    phase: Phase, seq: u128, profile: Profile, before: Snapshot, after: Snapshot, undo_id: Option<Id>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,6 +99,7 @@ enum Recovery { NotApplied, Applied, Restored }
 
 struct Fixture {
     path: PathBuf,
+    kind: Kind,
     stamp: Id,
     // Keep an OS handle to our created root. Linux renames are relative to it.
     directory: File,
@@ -83,7 +130,8 @@ fn validated_directory(path: &Path) -> Result<(File, Id)> {
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn new() -> Result<Self> { Self::new_for(Kind::Ini, FIXTURE) }
+    fn new_for(kind: Kind, seed: &[u8]) -> Result<Self> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let temp = std::env::temp_dir();
         validated_directory(&temp)?;
@@ -103,9 +151,9 @@ impl Fixture {
         builder.create(&path)?;
         let (directory, stamp) = validated_directory(&path)?;
         let lock_id = write_new(&path.join(Entry::Lock.name()), b"")?;
-        write_new(&path.join(Entry::Settings.name()), FIXTURE)?;
+        write_new(&path.join(Entry::Settings.name()), seed)?;
         os::sync_directory(&directory)?;
-        Ok(Self { path, stamp, directory, lock_id, seq })
+        Ok(Self { path, kind, stamp, directory, lock_id, seq })
     }
 
     fn item(&self, item: Entry) -> PathBuf { self.path.join(item.name()) }
@@ -142,18 +190,22 @@ impl Fixture {
         if result.id.0 != self.stamp.0 { return Err(Err::UnsafePath); }
         Ok(result)
     }
-    fn preview(&self, preset: Preset) -> Result<Ticket> {
+    fn preview(&self, preset: Preset) -> Result<Ticket> { self.preview_profile(Profile::Ini(preset)) }
+    fn preview_profile(&self, profile: Profile) -> Result<Ticket> {
         let _lock = self.lock()?;
         self.layout()?;
+        if profile.kind() != self.kind { return Err(Err::StalePreview); }
         let before = self.view(Entry::Settings, MAX_BYTES)?;
-        let plan = plan_bytes(before.bytes.clone(), self.item(Entry::Settings), preset).map_err(|_| Err::StalePreview)?;
-        if !plan.changed() { return Err(Err::NoChange); }
-        Ok(Ticket { fixture: self.seq, before, after: plan.after_bytes, preset })
+        let after = profile.proposal(&before.bytes, self.item(Entry::Settings))?.ok_or(Err::NoChange)?;
+        Ok(Ticket { fixture: self.seq, before, after, profile })
     }
     fn apply(&self, ticket: Ticket, mut hook: impl FnMut(Point) -> Result<()>) -> Result<()> {
         let _lock = self.lock()?;
         self.layout()?;
-        if ticket.fixture != self.seq || !matches_snapshot(&self.view(Entry::Settings, MAX_BYTES)?, &ticket.before) {
+        if ticket.fixture != self.seq || ticket.profile.kind() != self.kind
+            || !matches_snapshot(&self.view(Entry::Settings, MAX_BYTES)?, &ticket.before)
+            || ticket.profile.proposal(&ticket.before.bytes, self.item(Entry::Settings))?.as_deref()
+                != Some(ticket.after.as_slice()) {
             return Err(Err::StalePreview);
         }
         let journal_path = self.item(Entry::Journal);
@@ -163,7 +215,7 @@ impl Fixture {
             Err(_) => return Err(Err::Io),
         }
         let stage = Stage::new(self, Entry::SettingsStage, &ticket.after)?;
-        let mut rec = Record { phase: Phase::Prepared, seq: self.seq, preset: ticket.preset,
+        let mut rec = Record { phase: Phase::Prepared, seq: self.seq, profile: ticket.profile,
             before: ticket.before, after: Snapshot { id: stage.id, bytes: ticket.after }, undo_id: None };
         self.check()?;
         let encoded = rec.encode();
@@ -192,7 +244,7 @@ impl Fixture {
             Err(_) => return Err(Err::CorruptJournal),
         }
         let mut saved = self.view(Entry::Journal, JOURNAL_MAX).map_err(|_| Err::CorruptJournal)?;
-        let mut rec = Record::decode(&saved.bytes, self.seq, self.stamp.0)?;
+        let mut rec = Record::decode(&saved.bytes, self.seq, self.stamp.0, self.kind)?;
         let now = self.view(Entry::Settings, MAX_BYTES)?;
         let before = matches_snapshot(&now, &rec.before);
         let after = matches_snapshot(&now, &rec.after);
@@ -321,10 +373,10 @@ fn matches_snapshot(a: &Snapshot, b: &Snapshot) -> bool { a.id == b.id && a.byte
 
 impl Record {
     fn encode(&self) -> Vec<u8> {
-        let mut out = MAGIC.to_vec();
+        let mut out = self.profile.kind().magic().to_vec();
         out.extend_from_slice(&self.seq.to_le_bytes());
         out.push(self.phase as u8);
-        out.push(self.preset as u8);
+        out.push(self.profile.code());
         for id in [self.before.id, self.after.id, self.undo_id.unwrap_or(Id(0, 0))] {
             out.extend_from_slice(&id.0.to_le_bytes());
             out.extend_from_slice(&id.1.to_le_bytes());
@@ -336,7 +388,7 @@ impl Record {
         out.extend_from_slice(&crc32(&out).to_le_bytes());
         out
     }
-    fn decode(bytes: &[u8], seq: u128, volume: u64) -> Result<Self> {
+    fn decode(bytes: &[u8], seq: u128, volume: u64, kind: Kind) -> Result<Self> {
         fn take<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
             let (field, rest) = input.split_at_checked(len).ok_or(Err::CorruptJournal)?;
             *input = rest;
@@ -347,16 +399,13 @@ impl Record {
         }
         if !(86..=JOURNAL_MAX).contains(&bytes.len()) { return Err(Err::CorruptJournal); }
         let (mut fields, trailer) = bytes.split_at(bytes.len() - 4);
-        if crc32(fields).to_le_bytes() != trailer || take(&mut fields, 8)? != MAGIC
+        if crc32(fields).to_le_bytes() != trailer || take(&mut fields, 8)? != kind.magic()
             || u128::from_le_bytes(array(&mut fields)?) != seq { return Err(Err::CorruptJournal); }
         let phase = match take(&mut fields, 1)?[0] {
             1 => Phase::Prepared, 2 => Phase::Applied, 3 => Phase::UndoIntent, 4 => Phase::Undone,
             _ => return Err(Err::CorruptJournal),
         };
-        let preset = match take(&mut fields, 1)?[0] {
-            0 => Preset::MaxFps, 1 => Preset::Balanced, 2 => Preset::Potato, 3 => Preset::Visual,
-            _ => return Err(Err::CorruptJournal),
-        };
+        let profile = Profile::decode(kind, take(&mut fields, 1)?[0]).ok_or(Err::CorruptJournal)?;
         let mut ids = [Id(0, 0); 3];
         for id in &mut ids {
             *id = Id(u64::from_le_bytes(array(&mut fields)?), u64::from_le_bytes(array(&mut fields)?));
@@ -377,9 +426,9 @@ impl Record {
         };
         let before = Snapshot { id: ids[0], bytes: next_bytes()? };
         let after = Snapshot { id: ids[1], bytes: next_bytes()? };
-        let plan = plan_bytes(before.bytes.clone(), PathBuf::from("fixture"), preset).map_err(|_| Err::CorruptJournal)?;
-        if !fields.is_empty() || !plan.changed() || plan.after_bytes != after.bytes { return Err(Err::CorruptJournal); }
-        Ok(Self { phase, seq, preset, before, after, undo_id })
+        let plan = profile.proposal(&before.bytes, PathBuf::from("fixture")).map_err(|_| Err::CorruptJournal)?;
+        if !fields.is_empty() || plan.as_deref() != Some(after.bytes.as_slice()) { return Err(Err::CorruptJournal); }
+        Ok(Self { phase, seq, profile, before, after, undo_id })
     }
 }
 
@@ -520,7 +569,7 @@ mod tests {
     }
     fn target(f: &Fixture) -> Vec<u8> { fs::read(f.item(Entry::Settings)).unwrap() }
     fn journal(f: &Fixture) -> Record {
-        Record::decode(&fs::read(f.item(Entry::Journal)).unwrap(), f.seq, f.stamp.0).unwrap()
+        Record::decode(&fs::read(f.item(Entry::Journal)).unwrap(), f.seq, f.stamp.0, f.kind).unwrap()
     }
     fn ticket(f: &Fixture) -> Ticket { f.preview(Preset::Balanced).unwrap() }
 
@@ -725,7 +774,7 @@ mod tests {
             assert_eq!(f.undo(noop), Err(Err::CorruptJournal));
             assert_eq!(target(&f), after);
         }
-        let mut rec = Record::decode(&encoded, f.seq, f.stamp.0).unwrap();
+        let mut rec = Record::decode(&encoded, f.seq, f.stamp.0, f.kind).unwrap();
         rec.after.bytes[0] = b'Z'; // even valid CRC alone can't bless the after image
         fs::write(&file, rec.encode()).unwrap();
         assert_eq!(f.undo(noop), Err(Err::CorruptJournal));
@@ -822,3 +871,7 @@ mod tests {
 #[cfg(test)]
 #[path = "fixture_metadata.rs"]
 mod fixture_metadata;
+
+#[cfg(test)]
+#[path = "fixture_stk_tests.rs"]
+mod fixture_stk_tests;

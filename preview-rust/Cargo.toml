@@ -1,0 +1,9 @@
+[package]
+name = "framepreset-stk-preview-experiment"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+roxmltree = "=0.21.3"
