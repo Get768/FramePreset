@@ -103,7 +103,7 @@ def medium_or_lower(token):
     need(integrity_rid(token) <= 0x2000, "Refusing an above-medium integrity token")
 
 
-def sample(exe, root):
+def sample(exe, root, control=False):
     restricted, original, child_token = w.HANDLE(), w.HANDLE(), w.HANDLE()
     child = Child()
     desktop = None
@@ -148,7 +148,15 @@ def sample(exe, root):
                     content = stream.read(1_000_000)
             engine = b"Initialize engine version:" in content
             null_graphics = b"NullGfxDevice" in content or b"Renderer: Null" in content
-            if engine and null_graphics:
+            if control and content == b"FRAMEPRESET_ADJACENT_DLL_CONTROL\n":
+                need(poll(child.process, 3000) == 0, "Loader control did not exit")
+                result = w.DWORD()
+                ok(fn(k, "GetExitCodeProcess", [w.HANDLE, POINTER(w.DWORD)])(child.process, byref(result)),
+                   "Read control exit status")
+                need(result.value == 0, "Loader control returned nonzero")
+                print("FRAMEPRESET_RESTRICTED_LOADER_CONTROL_PASS adjacent_dll=yes file_write=yes", flush=True)
+                return
+            if not control and engine and null_graphics:
                 print("FRAMEPRESET_ITCH_GAME_BOOT_PASS official=yes non_elevated=yes desktop=isolated unity_started=yes graphics=none overlay=not_tested")
                 return
             if for_final_read:
@@ -179,12 +187,15 @@ def sample(exe, root):
             fn(u, "CloseDesktop", [w.HANDLE])(desktop)
 
 
-def main(scratch):
+def main(scratch, control):
     raw = guest.archive_bytes()
     need(len(raw) == guest.ARCHIVE_SIZE and sha256(raw).hexdigest() == guest.ARCHIVE,
          "Official archive failed its original pin")
     with tempfile.TemporaryDirectory(prefix="FramePreset restricted Unity ", dir=scratch) as area:
         root = Path(area)
+        control_run = root / "Control"
+        control_run.mkdir()
+        sample(control, control_run, control=True)
         game = root / "Game"
         game.mkdir()
         archive = root / "game.zip"
@@ -213,4 +224,4 @@ def main(scratch):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main(*(Path(x).resolve() for x in sys.argv[1:]))

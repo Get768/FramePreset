@@ -1,0 +1,28 @@
+name: Diagnose a verified non-elevated Unity boot without logging game output
+on:
+  push:
+    branches: [rust-official-itch-loader-control-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-official-itch-loader-control-wip'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Boot the exact pinned game with a verified non-elevated child token
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '3be9c2de521cb1aa2df1f6e2a8cd03edafe94265') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-official-itch-loader-control.yml,tools/windows/restricted-loader-control/CMakeLists.txt,tools/windows/restricted-loader-control/dll.cpp,tools/windows/restricted-loader-control/probe.cpp,tools/windows/test-official-itch-headless.py') { throw 'Unexpected qualification change scope' }
+          $build = Join-Path $env:RUNNER_TEMP 'native-control'
+          cmake -S tools/windows/restricted-loader-control -B $build -G 'Visual Studio 18 2026' -A x64
+          cmake --build $build --config Release
+          python tools/windows/test-official-itch-headless.py $env:RUNNER_TEMP (Join-Path $build 'Release/loader_probe.exe')
