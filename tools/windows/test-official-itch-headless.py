@@ -61,18 +61,46 @@ def ok(value, label):
     need(value, f"{label} failed (Windows {get_last_error()})")
 
 
-def medium_or_lower(token):
+def integrity_rid(token):
     size = w.DWORD()
-    elevated = w.DWORD()
-    ok(token_info(token, 20, byref(elevated), sizeof(elevated), byref(size)), "TokenElevation")
-    need(elevated.value == 0, "Refusing to run the game with an elevated token")
     token_info(token, 25, None, 0, byref(size))
     need(0 < size.value <= 4096, "Unexpected integrity label size")
     buffer = (c_ubyte * size.value)()
     ok(token_info(token, 25, byref(buffer), size, byref(size)), "TokenIntegrityLevel")
     sid = cast(buffer, POINTER(c_void_p))[0]
     count = get_count(sid)[0]
-    need(count > 0 and get_rid(sid, count - 1)[0] <= 0x2000, "Refusing an above-medium integrity token")
+    need(count > 0, "Missing integrity SID subauthority")
+    return get_rid(sid, count - 1)[0]
+
+
+class MandatoryLabel(Structure):
+    _fields_ = [("sid", c_void_p), ("attributes", w.DWORD)]
+
+
+def lower_if_above_medium(token):
+    if integrity_rid(token) <= 0x2000:
+        return
+    medium = c_void_p()
+    convert = fn(a, "ConvertStringSidToSidW", [w.LPCWSTR, POINTER(c_void_p)])
+    set_info = fn(a, "SetTokenInformation", [w.HANDLE, w.DWORD, c_void_p, w.DWORD])
+    length_sid = fn(a, "GetLengthSid", [c_void_p], w.DWORD)
+    release = fn(k, "LocalFree", [c_void_p], c_void_p)
+    ok(convert("S-1-16-8192", byref(medium)), "Create medium integrity SID")
+    try:
+        # Restrict only this newly created token. Never touch the runner token.
+        # https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-settokeninformation
+        label = MandatoryLabel(medium, 0x20)
+        ok(set_info(token, 25, byref(label), sizeof(label) + length_sid(medium)), "Lower restricted integrity")
+    finally:
+        release(medium)
+
+
+def medium_or_lower(token):
+    size = w.DWORD()
+    elevated = w.DWORD()
+    ok(token_info(token, 20, byref(elevated), sizeof(elevated), byref(size)), "TokenElevation")
+    need(elevated.value == 0, "Refusing to run the game with an elevated token")
+    need(integrity_rid(token) <= 0x2000, "Refusing an above-medium integrity token")
 
 
 def sample(exe, root):
@@ -86,9 +114,10 @@ def sample(exe, root):
     name = "FramePresetQA_" + uuid.uuid4().hex
     try:
         proc = fn(k, "GetCurrentProcess", [], w.HANDLE)()
-        ok(open_token(proc, 0x000B, byref(original)), "Open own token")
+        ok(open_token(proc, 0x008B, byref(original)), "Open own token")
         # DISABLE_MAX_PRIVILEGE | LUA_TOKEN. Never relax software restrictions.
         ok(restricted_token(original, 5, 0, None, 0, None, 0, None, byref(restricted)), "Create restricted token")
+        lower_if_above_medium(restricted)
         medium_or_lower(restricted)
         desktop = create_desktop(name, None, None, 0, 0x01ff, None)
         ok(desktop, "Create disposable desktop")
