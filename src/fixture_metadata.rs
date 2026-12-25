@@ -71,6 +71,7 @@ mod native {
         }
     }
 
+    #[derive(Eq, PartialEq)]
     struct Evidence { identity: Identity, flags: u32, length: u64 }
 
     fn failure(query: &'static str) -> EvidenceError {
@@ -196,6 +197,84 @@ mod native {
         println!("fixture evidence: NTFS, one unnamed nonempty stream, unchanged plain attribute word, staged full ID and exact bytes verified for apply/undo");
         println!("not verified: owner/DACL/label, timestamps, complete metadata, handle-relative production publication, crash durability");
     }
+
+    const XML_FIXTURE: &[u8] = b"\xef\xbb\xbf<stkconfig version='8'>\r\n<Video enable_dynamic_lights='true' scale_rtts_factor='1.000'/>\r\n</stkconfig>\r\n";
+
+    #[test]
+    fn typed_xml_metadata_plain_roundtrip_preserves_supported_stream_shape() {
+        use txn::{Entry, Fixture, Kind, Point, Profile};
+        use framepreset_stk_preview_experiment::Preset;
+        let f = Fixture::new_for(Kind::Stk, XML_FIXTURE).unwrap();
+        let initial = read_meta(&f, Entry::Settings).unwrap();
+        let t = f.preview_profile(Profile::Stk(Preset::Balanced)).unwrap();
+        let planned = t.after.clone();
+        let mut staged = None;
+        f.apply(t, |point| {
+            if point == Point::BeforeReplace {
+                let info = read_meta(&f, Entry::SettingsStage).unwrap();
+                assert!(info.identity.serial == initial.identity.serial && info.identity.id != initial.identity.id);
+                assert!(info.flags == initial.flags && info.length == planned.len() as u64);
+                assert!(staged.replace(info).is_none());
+            }
+            Ok(())
+        }).unwrap();
+        let applied = read_meta(&f, Entry::Settings).unwrap();
+        assert!(applied == staged.take().unwrap());
+        assert_eq!(f.view(Entry::Settings, crate::preset_planner::MAX_BYTES).unwrap().bytes, planned);
+        assert_eq!(f.undo(|point| {
+            if point == Point::BeforeReplace {
+                let info = read_meta(&f, Entry::SettingsStage).unwrap();
+                assert!(info.identity.serial == initial.identity.serial && info.identity.id != applied.identity.id);
+                assert!(info.flags == initial.flags && info.length == initial.length);
+                assert!(staged.replace(info).is_none());
+            }
+            Ok(())
+        }), Ok(txn::Recovery::Restored));
+        assert!(read_meta(&f, Entry::Settings).unwrap() == staged.take().unwrap());
+        assert_eq!(f.view(Entry::Settings, crate::preset_planner::MAX_BYTES).unwrap().bytes, XML_FIXTURE);
+    }
+
+    #[test]
+    fn typed_xml_metadata_declines_named_stream_before_any_replacement() {
+        use txn::{Entry, Fixture, Kind, Profile};
+        use framepreset_stk_preview_experiment::Preset;
+        use std::{fs, io::Write};
+        for after_apply in [false, true] {
+            let f = Fixture::new_for(Kind::Stk, XML_FIXTURE).unwrap();
+            let ticket = f.preview_profile(Profile::Stk(Preset::Performance)).unwrap();
+            if after_apply { f.apply(ticket, |_| Ok(())).unwrap(); }
+            let original = f.view(Entry::Settings, crate::preset_planner::MAX_BYTES).unwrap();
+            let before = read_meta(&f, Entry::Settings).unwrap();
+            let journal = if after_apply { Some(f.view(Entry::Journal, txn::JOURNAL_MAX).unwrap()) } else { None };
+
+            // A fixed named stream on this newly created fixture only. Do not
+            // attempt to enumerate/copy/delete any stream of an outside file.
+            let mut name = f.item(Entry::Settings).into_os_string();
+            name.push(":FramePresetFixtureStream");
+            let stream_marker = b"test fixture stream, preserve exactly";
+            {
+                let mut stream = fs::OpenOptions::new().write(true).create_new(true).open(&name).unwrap();
+                stream.write_all(stream_marker).unwrap();
+                stream.sync_all().unwrap();
+            }
+            // This probe is an admission decision only. A refusal must stop
+            // before the test calls any replacement. Do not claim atomicity
+            // against a writer that adds a stream after the last observation.
+            assert!(matches!(read_meta(&f, Entry::Settings),
+                Err(EvidenceError::Stream(StreamFault::Multiple | StreamFault::NotExactUnnamed))));
+            let current = f.view(Entry::Settings, crate::preset_planner::MAX_BYTES).unwrap();
+            assert!(txn::matches_snapshot(&original,&current));
+            assert_eq!(before.length, current.bytes.len() as u64);
+            assert_eq!(fs::read(&name).unwrap(),stream_marker);
+            if let Some(record) = journal {
+                assert!(txn::matches_snapshot(&record,&f.view(Entry::Journal,txn::JOURNAL_MAX).unwrap()));
+            } else {
+                assert!(!f.item(Entry::Journal).exists());
+            }
+            assert!(!f.item(Entry::SettingsStage).exists());
+        }
+    }
+
 }
 
 mod tests {

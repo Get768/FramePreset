@@ -1,0 +1,30 @@
+name: Check typed XML stream admission on Windows
+on:
+  push:
+    branches: [stk-metadata-ntfs-wip]
+permissions:
+  contents: read
+concurrency:
+  group: framepreset-stk-metadata-ntfs
+  cancel-in-progress: false
+jobs:
+  synthetic-ntfs:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/stk-metadata-ntfs-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run the named synthetic NTFS tests
+        shell: pwsh
+        run: ./tools/windows/test-stk-metadata.ps1
+      - name: Keep verification receipt only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: FramePreset-Typed-XML-Stream-Receipt
+          path: ${{ runner.temp }}/framepreset-typed-xml-stream-receipt.json
+          if-no-files-found: error
+          retention-days: 7
