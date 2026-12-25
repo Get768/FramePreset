@@ -30,29 +30,23 @@ pub enum Refusal {
     HashUnavailable,
 }
 
-fn correct_member(path: &Path) -> bool {
+fn ordinary_drive_path(path: &Path) -> bool {
     let mut parts = path.components();
-    if !matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
-        || parts.next() != Some(Component::RootDir)
-    {
-        return false;
-    }
-    let mut tail = [None; MEMBER.len()];
-    let mut count = 0usize;
-    for part in parts {
-        let Component::Normal(name) = part else { return false; };
-        let Some(name) = name.to_str() else { return false; };
-        if name.contains([':', '*', '?', '<', '>', '|', '"'])
-            || name.ends_with(['.', ' '])
-            || name.chars().any(|c| c.is_control())
-        {
-            return false;
-        }
-        tail.rotate_left(1);
-        tail[MEMBER.len()-1] = Some(name);
-        count += 1;
-    }
-    count >= MEMBER.len() && tail.into_iter().zip(MEMBER).all(|(a, b)| a == Some(b))
+    matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && parts.next() == Some(Component::RootDir)
+        && parts.all(|part| {
+            let Component::Normal(name) = part else { return false; };
+            name.to_str().is_some_and(|name| {
+                !name.contains([':', '*', '?', '<', '>', '|', '"'])
+                    && !name.ends_with(['.', ' '])
+                    && !name.chars().any(|c| c.is_control())
+            })
+        })
+}
+
+fn correct_member(path: &Path) -> bool {
+    ordinary_drive_path(path) && path.iter().rev().take(MEMBER.len())
+        .zip(MEMBER.iter().rev()).filter(|(a, b)| a.to_str() == Some(**b)).count() == MEMBER.len()
 }
 
 #[link(name = "bcrypt")]
@@ -92,18 +86,24 @@ fn amd64_pe32_plus(bytes: &[u8]) -> bool {
         .is_some_and(|header| header.starts_with(b"PE\0\0\x64\x86") && header[24..26] == [0x0b, 0x02])
 }
 
+fn open_read_only(path: &Path) -> Result<std::fs::File, Refusal> {
+    let file = OpenOptions::new().read(true).share_mode(READ_SHARED)
+        .custom_flags(OPEN_REPARSE_POINT).open(path).map_err(|_| Refusal::Open)?;
+    let metadata = file.metadata().map_err(|_| Refusal::Open)?;
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 {
+        return Err(Refusal::SpecialFile);
+    }
+    Ok(file)
+}
+
 fn check(path: &Path, size: usize, digest: [u8; 32]) -> Result<(), Refusal> {
     if !correct_member(path) {
         return Err(Refusal::Path);
     }
     // A single read handle denies new writers/deletes and refuses an already
     // open writer. Never follow a final-component symlink or reparse point.
-    let mut file = OpenOptions::new().read(true).share_mode(READ_SHARED)
-        .custom_flags(OPEN_REPARSE_POINT).open(path).map_err(|_| Refusal::Open)?;
+    let mut file = open_read_only(path)?;
     let metadata = file.metadata().map_err(|_| Refusal::Open)?;
-    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 {
-        return Err(Refusal::SpecialFile);
-    }
     if metadata.len() != size as u64 {
         return Err(Refusal::Size);
     }
@@ -127,6 +127,67 @@ fn check(path: &Path, size: usize, digest: [u8; 32]) -> Result<(), Refusal> {
 /// Does not modify files, inspect an archive, or start a process.
 pub fn verify_staged_x64_executable(path: &Path) -> Result<(), Refusal> {
     check(path, SIZE, DIGEST)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct ScaleSummary {
+    pub previous: String,
+    pub balanced: String,
+    pub performance: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairRefusal {
+    Image(Refusal),
+    ProfileFile(Refusal),
+    ProfileSyntax(super::Refusal),
+}
+
+fn selected_config(path: &Path) -> Result<Vec<u8>, Refusal> {
+    if !ordinary_drive_path(path) || path.file_name().and_then(|leaf| leaf.to_str()) != Some("config.xml") {
+        return Err(Refusal::Path);
+    }
+    let file = open_read_only(path)?;
+    let len = file.metadata().map_err(|_| Refusal::Open)?.len();
+    if len == 0 || len > super::MAX_BYTES as u64 {
+        return Err(Refusal::Size);
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(super::MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| Refusal::Open)?;
+    if bytes.len() as u64 != len {
+        return Err(Refusal::Size);
+    }
+    Ok(bytes)
+}
+
+fn describe_selections(
+    image: &Path, config: &Path, verify: impl FnOnce(&Path) -> Result<(), Refusal>,
+) -> Result<ScaleSummary, PairRefusal> {
+    use super::{preview, Preset};
+    verify(image).map_err(PairRefusal::Image)?;
+    let bytes = selected_config(config).map_err(PairRefusal::ProfileFile)?;
+    let balanced = preview(&bytes, Preset::Balanced).map_err(PairRefusal::ProfileSyntax)?;
+    let performance = preview(&bytes, Preset::Performance).map_err(PairRefusal::ProfileSyntax)?;
+    // Reuse the planner's validated decimal reader; do not duplicate its
+    // thresholds or return the raw XML or either filesystem path.
+    let next = |plan: super::Preview<'_>, preset| {
+        preview(plan.proposed.as_ref(), preset)
+            .map(|same| same.previous.to_owned()).map_err(PairRefusal::ProfileSyntax)
+    };
+    Ok(ScaleSummary {
+        previous: balanced.previous.to_owned(),
+        balanced: next(balanced, Preset::Balanced)?,
+        performance: next(performance, Preset::Performance)?,
+    })
+}
+
+/// Accepts two explicit selections and returns only the displayed scales.
+/// A valid image does not prove that the profile belongs to that executable
+/// or that a renderer used it. This result never authorizes edits or launch.
+pub fn preview_staged_executable_and_profile_copy(
+    image: &Path, config: &Path,
+) -> Result<ScaleSummary, PairRefusal> {
+    describe_selections(image, config, verify_staged_x64_executable)
 }
 
 #[cfg(test)]
@@ -183,4 +244,43 @@ mod tests {
         let wrong_arch = path.to_str().unwrap().replace("build-x86_64", "build-x86");
         assert_eq!(check(Path::new(&wrong_arch), 128, FIXTURE_DIGEST), Err(Refusal::Path));
     }
+    #[test]
+    fn native_explicit_pair_preview_only() {
+        let root = std::env::temp_dir().join(format!("framepreset-stk-pair-{}-Гонки東京", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let scratch = Scratch(root);
+        let image = MEMBER.iter().fold(scratch.0.clone(), |p, name| p.join(name));
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(&image, fixture()).unwrap();
+        let config = scratch.0.join("Profile copy").join("config.xml");
+        fs::create_dir(config.parent().unwrap()).unwrap();
+        let contents = "\u{feff}<stkconfig version=\"8\">\r\n<Video enable_dynamic_lights=\"true\" scale_rtts_factor=\"1.000\"/>\r\n</stkconfig>";
+        fs::write(&config, contents).unwrap();
+        let stamp = fs::metadata(&config).unwrap().modified().unwrap();
+        let prove = |im: &Path| check(im, 128, FIXTURE_DIGEST);
+        assert_eq!(preview_staged_executable_and_profile_copy(&image, &config),
+                   Err(PairRefusal::Image(Refusal::Size)));
+        assert_eq!(describe_selections(&image, &config, prove).unwrap(),
+                   ScaleSummary { previous: "1.000".into(), balanced: "0.85".into(), performance: "0.70".into() });
+        assert_eq!(fs::read(&config).unwrap(), contents.as_bytes());
+        assert_eq!(fs::metadata(&config).unwrap().modified().unwrap(), stamp);
+        assert_eq!(fs::read_dir(config.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(fs::read(&image).unwrap(), fixture());
+        let writer = OpenOptions::new().write(true).open(&config).unwrap();
+        assert_eq!(describe_selections(&image, &config, prove), Err(PairRefusal::ProfileFile(Refusal::Open)));
+        drop(writer);
+        assert_eq!(describe_selections(&image, &config.with_file_name("stk_config.xml"), prove),
+                   Err(PairRefusal::ProfileFile(Refusal::Path)));
+        fs::write(&config, contents.replace("1.000", "0.69")).unwrap();
+        let unchanged = describe_selections(&image, &config, prove).unwrap();
+        assert_eq!(unchanged, ScaleSummary { previous: "0.69".into(), balanced: "0.69".into(), performance: "0.69".into() });
+        fs::write(&config, contents.replace("true", "false")).unwrap();
+        assert_eq!(describe_selections(&image, &config, prove), Err(PairRefusal::ProfileSyntax(super::super::Refusal::Profile)));
+        fs::write(&config, vec![b' '; super::super::MAX_BYTES + 1]).unwrap();
+        assert_eq!(describe_selections(&image, &config, prove), Err(PairRefusal::ProfileFile(Refusal::Size)));
+        fs::write(&image, b"wrong executable").unwrap();
+        fs::remove_file(&config).unwrap();
+        assert_eq!(describe_selections(&image, &config, prove), Err(PairRefusal::Image(Refusal::Size)));
+    }
+
 }

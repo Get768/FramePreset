@@ -1,0 +1,28 @@
+name: Qualify explicit SuperTuxKart profile preview
+on:
+  push:
+    branches: [stk-pair-preview-wip]
+permissions:
+  contents: read
+jobs:
+  win-x64:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/stk-pair-preview-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the native read-only check on a synthetic PE and profile copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne 'b8cb5b9b4a54c4263e3693c269e73e5544fbb9bc') { throw 'Unexpected parent' }
+          rustup toolchain install 1.85.1-x86_64-pc-windows-msvc --profile minimal
+          $manifest = 'experiments/supertuxkart/preview-rust/Cargo.toml'
+          $output = cargo '+1.85.1-x86_64-pc-windows-msvc' test --locked --manifest-path $manifest portable_image::tests::native_explicit_pair_preview_only -- --exact
+          $output | Write-Output
+          if (($output -join "`n") -notmatch 'test portable_image::tests::native_explicit_pair_preview_only \.\.\. ok' -or ($output -join "`n") -notmatch '1 passed; 0 failed') { throw 'Native test did not run successfully' }
