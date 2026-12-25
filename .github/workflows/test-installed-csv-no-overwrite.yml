@@ -1,0 +1,26 @@
+name: Qualify installed CSV report no-overwrite behavior
+on:
+  push:
+    branches: [rust-installed-csv-no-overwrite-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-installed-csv-no-overwrite-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Try an occupied CSV report path using the installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne 'c332800c8214e5b76fb3754026b5d5370bd8f3ce') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-installed-csv-no-overwrite.yml,tools/windows/test-installed-csv-no-overwrite.ps1') { throw 'Unexpected installer qualification change scope' }
+          ./tools/windows/build-native-rust.ps1
+          ./tools/windows/test-installed-csv-no-overwrite.ps1
