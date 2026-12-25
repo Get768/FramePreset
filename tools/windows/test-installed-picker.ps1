@@ -38,15 +38,27 @@ public static class PickerProbe {
         return windows.ToArray();
     }
     public static IntPtr[] NameEdits(IntPtr dialog,uint pid) {
-        var windows=new List<IntPtr>(); EnumChildWindows(dialog,(w,_)=>{
-            if(!Own(w,pid)||!IsWindowVisible(w)||Kind(w)!="Edit")return true;
-            if(GetDlgCtrlID(w)==1152){windows.Add(w);return true;}
-            for(var parent=GetParent(w);parent!=IntPtr.Zero&&parent!=dialog;parent=GetParent(parent)){
-                if(GetDlgCtrlID(parent)==1148){windows.Add(w);break;}
+        var edits=new List<IntPtr>(); var combos=new List<IntPtr>();
+        EnumChildWindows(dialog,(w,_)=>{
+            if(!Own(w,pid)||!IsWindowVisible(w))return true;
+            var kind=Kind(w); var id=GetDlgCtrlID(w);
+            if(id==1152 && kind=="Edit") {edits.Add(w);return true;}
+            if(id==1148 && (kind=="ComboBox" || kind=="ComboBoxEx32")) {combos.Add(w);return true;}
+            if(kind=="Edit") for(var parent=GetParent(w);parent!=IntPtr.Zero&&parent!=dialog;parent=GetParent(parent)){
+                if(GetDlgCtrlID(parent)==1148){edits.Add(w);break;}
             }
             return true;
         },IntPtr.Zero);
-        return windows.ToArray();
+        edits.AddRange(combos);
+        return edits.ToArray();
+    }
+    public static string ControlKinds(IntPtr dialog,uint pid) {
+        var rows=new List<string>();
+        EnumChildWindows(dialog,(w,_)=>{
+            if(Own(w,pid)&&rows.Count<48)rows.Add(Kind(w)+":"+GetDlgCtrlID(w)+":"+IsWindowVisible(w));
+            return rows.Count<48;
+        },IntPtr.Zero);
+        return String.Join(",",rows);
     }
     public static bool SetVerify(IntPtr w,string text) {
         IntPtr result;
@@ -82,11 +94,18 @@ function Dialog {
     } 'owned common file dialog'
 }
 function Submit([IntPtr]$dialog,[string]$path) {
-    $edit=Await {
-        $matches=@([PickerProbe]::NameEdits($dialog,[uint32]$p.Id))
-        if ($matches.Count -eq 1) { return $matches[0] }
-    } 'filename edit field'
-    if (-not [PickerProbe]::SetVerify($edit,$path)) { throw 'Filename did not round-trip via the native edit control.' }
+    Write-Output ("Owned file dialog controls: "+[PickerProbe]::ControlKinds($dialog,[uint32]$p.Id))
+    $candidates=@(Await {
+        $targets=@([PickerProbe]::NameEdits($dialog,[uint32]$p.Id))
+        if ($targets.Count -gt 0) { return $targets }
+    } 'filename edit field or its named combo')
+    $matched=$false
+    foreach ($target in $candidates) {
+        if ([PickerProbe]::Own($target,[uint32]$p.Id) -and [PickerProbe]::SetVerify($target,$path)) {
+            $matched=$true;break
+        }
+    }
+    if (-not $matched) { throw 'Filename did not round-trip via a named native control.' }
     Click $dialog 1
     [void](Await { -not [PickerProbe]::IsWindow($dialog) } 'closed file dialog')
 }
@@ -131,6 +150,7 @@ try {
     } 'ordinary dashboard'
     Click $main 103
     $open=Dialog
+    Write-Output "Opening synthetic CSV."
     Submit $open $record
     Click $main 116
     $cancel=Dialog
@@ -139,6 +159,7 @@ try {
     if (@(Get-ChildItem -LiteralPath $docs -Force).Count -ne 2) { throw 'Cancellation created unexpected entries.' }
     Click $main 116
     $save=Dialog
+    Write-Output "Saving synthetic summary."
     Submit $save $out
     [void](Await {Test-Path -LiteralPath $out -PathType Leaf} 'printed report')
     $bytes=[IO.File]::ReadAllBytes($out)

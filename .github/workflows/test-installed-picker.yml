@@ -28,7 +28,8 @@ jobs:
         shell: pwsh
         run: |
           $reviewed = 'f7c374acfc32149fecb63ef69641ae0d37a3df41'
-          if ((git rev-parse HEAD^).Trim() -ne $reviewed) { throw 'Unexpected product parent.' }
+          git merge-base --is-ancestor $reviewed HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected product ancestry.' }
           $paths = (git diff --name-only $reviewed HEAD | Sort-Object) -join '|'
           if ($paths -ne '.github/workflows/test-installed-picker.yml|tools/windows/test-installed-picker.ps1') { throw 'Unexpected changed input.' }
           ./tools/windows/build-native-rust.ps1
