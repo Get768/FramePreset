@@ -77,6 +77,19 @@ public static class PickerProbe {
         },IntPtr.Zero);
         return String.Join(",",rows);
     }
+    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendScalar(IntPtr w,uint m,IntPtr p,IntPtr l,uint flags,uint ms,out IntPtr result);
+    public static bool TypeVerify(IntPtr w,string text) {
+        IntPtr result;
+        if(Kind(w)!="Edit" || text.Length==0 || text.Length>260)return false;
+        // A normal edit operation, not a programmatic text reset. Only scalar
+        // system messages to the specific Edit in the test application's modal.
+        if(SendScalar(w,0xB1,IntPtr.Zero,new IntPtr(-1),2,500,out result)==IntPtr.Zero)return false;
+        foreach(char ch in text) {
+            if(SendScalar(w,0x102,new IntPtr(ch),new IntPtr(1),2,500,out result)==IntPtr.Zero)return false;
+        }
+        return TextOf(w)==text;
+    }
     public static bool SetVerify(IntPtr w,string text) {
         IntPtr result;
         if(SendText(w,12,IntPtr.Zero,text,2,2000,out result)==IntPtr.Zero||result==IntPtr.Zero)return false;
@@ -122,12 +135,15 @@ function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
     } 'filename edit field or its named combo')
     $matched=$false
     foreach ($target in $candidates) {
-        if ([PickerProbe]::Own($target,[uint32]$p.Id) -and [PickerProbe]::SetVerify($target,$path)) {
-            $matched=$true;break
-        }
+        if (-not [PickerProbe]::Own($target,[uint32]$p.Id)) { continue }
+        $wasTyped=if ($isSave) { [PickerProbe]::TypeVerify($target,$path) } else { [PickerProbe]::SetVerify($target,$path) }
+        if ($wasTyped) { $matched=$true;break }
     }
     if (-not $matched) { throw 'Filename did not round-trip via a named native control.' }
-    Click $dialog 1
+    if ($isSave) {
+        $accept=Await { OwnedButton $dialog 1 } 'owned Save button'
+        if (-not [PickerProbe]::PostMessage($accept,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not click own Save button.' }
+    } else { Click $dialog 1 }
     [void](Await { -not [PickerProbe]::IsWindow($dialog) } 'closed file dialog')
 }
 function Run-Quiet([string]$file,[string]$arguments) {
@@ -182,7 +198,17 @@ try {
     $save=Dialog
     Write-Output "Saving synthetic summary."
     Submit $save $out -isSave
-    [void](Await {Test-Path -LiteralPath $out -PathType Leaf} 'printed report')
+    try {
+        [void](Await {Test-Path -LiteralPath $out -PathType Leaf} 'printed report')
+    } catch {
+        # Inspect only the throwaway test directories. Do not log paths or text.
+        $known=@([IO.Path]::GetFileName($record),[IO.Path]::GetFileName($sentinel))
+        $unexpected=@(Get-ChildItem -LiteralPath $docs -File -Force | Where-Object { $_.Name -notin $known })
+        $default=@($unexpected | Where-Object { $_.Name -ceq 'FramePreset summary.txt' }).Count
+        $double=@($unexpected | Where-Object { $_.Name -ceq ([IO.Path]::GetFileName($out)+'.txt') }).Count
+        Write-Output "Synthetic output check: unexpectedFiles=$($unexpected.Count) defaultName=$default doubledExtension=$double"
+        throw
+    }
     $bytes=[IO.File]::ReadAllBytes($out)
     $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
     if ($bytes.Length -lt 70 -or $bytes.Length -gt 8192 -or $text -notmatch '(?i)present' -or $text -notmatch '(?m)^Process ID: 42\r?$' -or
