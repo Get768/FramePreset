@@ -1,0 +1,27 @@
+name: Check FramePreset against the official itch.io Windows upload
+on:
+  push:
+    branches: [rust-official-itch-classifier-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-official-itch-classifier-wip'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check real Windows files without launching or redistributing the game
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '577f5162e1f40319f96594f130d4901f8d8655bb') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-official-itch-classifier.yml,tools/windows/test-official-itch-classifier.py') { throw 'Unexpected qualification change scope' }
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --locked --target x86_64-pc-windows-msvc
+          python tools/windows/test-official-itch-classifier.py target/x86_64-pc-windows-msvc/debug/FramePreset.exe $env:RUNNER_TEMP
