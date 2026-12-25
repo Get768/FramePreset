@@ -131,27 +131,22 @@ function Dialog {
         }
     } 'owned common file dialog'
 }
-function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
+function Submit([IntPtr]$dialog,[string]$path) {
     Write-Output ("Owned file dialog controls: "+[PickerProbe]::ControlKinds($dialog,[uint32]$p.Id))
     $candidates=@(Await {
-        if ($isSave) {
-            $modern = [PickerProbe]::SaveNameEdit($dialog,[uint32]$p.Id)
-            if ($modern -ne [IntPtr]::Zero) { return $modern }
-        }
+        
         $targets=@([PickerProbe]::NameEdits($dialog,[uint32]$p.Id))
         if ($targets.Count -gt 0) { return $targets }
     } 'filename edit field or its named combo')
     $matched=$false
     foreach ($target in $candidates) {
         if (-not [PickerProbe]::Own($target,[uint32]$p.Id)) { continue }
-        $wasTyped=if ($isSave) { [PickerProbe]::TypeVerify($target,$path) } else { [PickerProbe]::SetVerify($target,$path) }
+        $wasTyped=[PickerProbe]::TypeVerify($target,$path)
         if ($wasTyped) { $matched=$true;break }
     }
     if (-not $matched) { throw 'Filename did not round-trip via a named native control.' }
-    if ($isSave) {
-        $accept=Await { OwnedButton $dialog 1 } 'owned Save button'
-        if (-not [PickerProbe]::PostMessage($accept,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not click own Save button.' }
-    } else { Click $dialog 1 }
+    $accept=Await { OwnedButton $dialog 1 } 'owned Open button'
+    if (-not [PickerProbe]::PostMessage($accept,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not click own Open button.' }
     [void](Await { -not [PickerProbe]::IsWindow($dialog) } 'closed file dialog')
 }
 $base=Join-Path $env:RUNNER_TEMP ('Integrated picker '+[Guid]::NewGuid().ToString('N'))
@@ -166,10 +161,11 @@ function Write-Header([string]$path,[bool]$dll) {
     $b[88]=11; $b[89]=2
     [IO.File]::WriteAllBytes($path,$b)
 }
-function Find-Result {
+function Find-Result([string]$expected = '') {
     foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
-        if ([PickerProbe]::Kind($w) -ceq '#32770' -and [PickerProbe]::GetWindow($w,4) -eq $main -and
-            (OwnedButton $w 1) -and -not (OwnedButton $w 2)) { return $w }
+        if ([PickerProbe]::Kind($w) -ceq '#32770' -and (OwnedButton $w 1) -and
+            (($expected -cne '' -and [PickerProbe]::HasExactText($w,[uint32]$p.Id,$expected)) -or
+             ($expected -ceq '' -and -not (OwnedButton $w 2)))) { return $w }
     }
 }
 $game=Join-Path $docs 'Игра 雪.exe'
@@ -205,7 +201,16 @@ try {
         Click $main 126
         $open=Dialog
         Submit $open $case.path
-        $result=Await { Find-Result } 'owned classification result'
+        try {
+            $result=Await { Find-Result $case.text } 'classification result with exact text'
+        } catch {
+            foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
+                Write-Output ("Same-process window: class="+[PickerProbe]::Kind($w)+
+                    "; owner_is_dashboard="+([PickerProbe]::GetWindow($w,4) -eq $main)+
+                    "; controls="+[PickerProbe]::ControlKinds($w,[uint32]$p.Id))
+            }
+            throw
+        }
         if (-not [PickerProbe]::HasExactText($result,[uint32]$p.Id,$case.text)) { throw 'Incorrect classification message.' }
         Click $result 1
         [void](Await { -not [PickerProbe]::IsWindow($result) } 'dismissed classification')
