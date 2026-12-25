@@ -12,14 +12,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 4
           persist-credentials: false
       - name: Build debug app and exercise native EXE picker
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne 'e970ca17fbc41e04ebbbdf3af34941290b8a1110') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne 'e60c032ec98debbbdbbb0ef7b966729f261bcc36') { throw 'Unexpected parent' }
+          $changes = @(git diff --name-only e970ca17fbc41e04ebbbdf3af34941290b8a1110 HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($changes -join ',') -cne '.github/workflows/test-debug-game-picker.yml,tools/windows/test-debug-game-picker.ps1') { throw 'Unexpected native QA change scope' }
           rustup toolchain install 1.85.1 --profile minimal
           cargo +1.85.1 build --locked --target x86_64-pc-windows-msvc
           ./tools/windows/test-debug-game-picker.ps1
