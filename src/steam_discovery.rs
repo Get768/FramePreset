@@ -406,7 +406,78 @@ fn native_local_drive(path: &Path) -> bool {
     matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
 }
 
+/// Classify one explicitly selected standalone x64 Windows Unity build by
+/// local structural evidence only. Never grants a writable profile, launches
+/// the executable, scans siblings, or attests signature/anti-cheat status.
+pub fn standalone_unity_monitor_hint(exe: &Path) -> bool {
+    let Some(name) = exe.file_name().and_then(OsStr::to_str) else { return false };
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    let Some(root) = exe.parent().filter(|p| is_selected_root(p)) else { return false };
+    if !ext.eq_ignore_ascii_case("exe") || !leaf(stem) { return false; }
+    let player = root.join("UnityPlayer.dll");
+    let boot = root.join(format!("{stem}_Data")).join("boot.config");
+    read_windows_image_header(exe, true, false).is_ok()
+        && read_windows_image_header(&player, true, true).is_ok()
+        && checked(&boot, Node::File).is_ok_and(|m| (1..=64 * 1024).contains(&m.len()))
+}
+
+#[cfg(test)]
+mod standalone_unity_tests {
+    use super::*;
+    fn header(dll: bool, machine: u16) -> Vec<u8> {
+        let mut pe = vec![0u8; 90];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[68..70].copy_from_slice(&machine.to_le_bytes());
+        pe[86..88].copy_from_slice(&(if dll { 0x2002u16 } else { 2u16 }).to_le_bytes());
+        pe[88..90].copy_from_slice(&0x020bu16.to_le_bytes());
+        pe
+    }
+    #[test]
+    fn exact_selected_unity_triplet_is_read_only() {
+        let root = std::env::temp_dir().join(format!(
+            "FramePreset Unity 遊戲 {}", std::process::id()));
+        fs::create_dir(&root).expect("unique test directory");
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let exe = root.join("Game 名.exe");
+        let dll = root.join("UnityPlayer.dll");
+        let boot = root.join("Game 名_Data/boot.config");
+        fs::create_dir(boot.parent().unwrap()).unwrap();
+        fs::write(&exe, header(false, 0x8664)).unwrap();
+        fs::write(&dll, header(true, 0x8664)).unwrap();
+        assert!(!standalone_unity_monitor_hint(&exe));
+        fs::write(&boot, b"gc-max-time-slice=3\n").unwrap();
+        let fingerprint = |path: &Path| (fs::read(path).unwrap(), fs::metadata(path).unwrap().modified().unwrap());
+        let before = [&exe, &dll, &boot].map(|p| fingerprint(p));
+        assert!(standalone_unity_monitor_hint(&exe));
+        assert_eq!(before, [&exe, &dll, &boot].map(|p| fingerprint(p)));
+        let wrong = root.join("Different.exe");
+        fs::copy(&exe, &wrong).unwrap();
+        assert!(!standalone_unity_monitor_hint(&wrong)); // No matching data directory.
+        fs::write(&dll, header(false, 0x8664)).unwrap();
+        assert!(!standalone_unity_monitor_hint(&exe)); // EXE disguised as DLL.
+        fs::write(&dll, header(true, 0xaa64)).unwrap();
+        assert!(!standalone_unity_monitor_hint(&exe)); // Wrong machine.
+        fs::write(&dll, header(true, 0x8664)).unwrap();
+        fs::write(&boot, vec![0u8; 65537]).unwrap();
+        assert!(!standalone_unity_monitor_hint(&exe));
+        #[cfg(unix)] {
+            let other = root.join("other");
+            fs::rename(&boot, &other).unwrap();
+            std::os::unix::fs::symlink(other, &boot).unwrap();
+            assert!(!standalone_unity_monitor_hint(&exe));
+        }
+    }
+}
+
 fn read_profile_executable(path: &Path, x64_required: bool) -> io::Result<()> {
+    read_windows_image_header(path, x64_required, false)
+}
+
+fn read_windows_image_header(path: &Path, x64_required: bool, expect_dll: bool) -> io::Result<()> {
     let mut file = open_checked_file(path)?;
     if !single_link(&file)? {
         return Err(invalid("multiply linked executable"));
@@ -425,7 +496,7 @@ fn read_profile_executable(path: &Path, x64_required: bool) -> io::Result<()> {
     let machine = u16::from_le_bytes([coff[4], coff[5]]);
     let flags = u16::from_le_bytes([coff[22], coff[23]]);
     let magic = u16::from_le_bytes([coff[24], coff[25]]);
-    if &coff[..4] != b"PE\0\0" || flags & 0x0002 == 0 || flags & 0x2000 != 0
+    if &coff[..4] != b"PE\0\0" || flags & 0x0002 == 0 || (flags & 0x2000 != 0) != expect_dll
         || !((machine == 0x8664 && magic == 0x20b) || (!x64_required && machine == 0x014c && magic == 0x10b))
     {
         return Err(invalid("not a supported Windows executable header"));

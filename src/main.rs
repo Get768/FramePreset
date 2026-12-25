@@ -23,6 +23,15 @@ fn main() -> ExitCode {
         if language.is_none() { eprintln!("Unsupported locale. Choose a language from the app."); return ExitCode::from(2); }
         args.drain(position..=position+1);
     }
+    if args.len() == 2 && args[0] == "--standalone-unity-check" {
+        return if steam_discovery::standalone_unity_monitor_hint(std::path::Path::new(&args[1])) {
+            println!("Unity standalone x64: monitoring only");
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("No supported standalone Unity evidence.");
+            ExitCode::from(2)
+        };
+    }
     if args.len() == 1 && args[0] == "--self-test" {
         return if model::self_test() {
             println!("FramePreset Rust: arithmetic and window placement OK");
@@ -91,7 +100,7 @@ fn main() -> ExitCode {
     let test=smoke || fixtures.is_some() || csv_smoke.is_some() || steam_smoke.is_some() || preset_smoke
         || csv_export_smoke || hud_lifetime || compares.is_some();
     if !args.is_empty() && !test {
-        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --hud-minimize-smoke | --hud-minimize-foreground-smoke PID_A PID_B | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE | --csv-export-self-test | --csv-export-gui-smoke | --compare-self-test | --compare-gui-smoke BEFORE AFTER | --compare-hud-gui-smoke BEFORE AFTER | --steam-self-test | --steam-gui-smoke LIBRARY | --preset-gui-smoke] [--language LOCALE]");
+        eprintln!("Usage: FramePreset [--version | --self-test | --gui-smoke | --hud-minimize-smoke | --hud-minimize-foreground-smoke PID_A PID_B | --foreground-smoke PID_A PID_B | --csv-self-test | --csv-gui-smoke FILE | --csv-export-self-test | --csv-export-gui-smoke | --compare-self-test | --compare-gui-smoke BEFORE AFTER | --compare-hud-gui-smoke BEFORE AFTER | --standalone-unity-check EXE | --steam-self-test | --steam-gui-smoke LIBRARY | --preset-gui-smoke] [--language LOCALE]");
         return ExitCode::from(2);
     }
     #[cfg(windows)]
