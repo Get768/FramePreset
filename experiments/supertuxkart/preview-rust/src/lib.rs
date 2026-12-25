@@ -207,3 +207,6 @@ mod tests {
         assert_eq!(preview(at_limit.as_bytes(), Preset::Balanced), Err(Refusal::Size));
     }
 }
+
+#[cfg(windows)]
+pub mod portable_image;
