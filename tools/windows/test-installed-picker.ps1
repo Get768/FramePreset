@@ -1,0 +1,167 @@
+# Test only: public Windows runner, synthetic CSV, owned HWNDs, no game.
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
+    $env:GITHUB_REF -cne 'refs/heads/rust-integrated-installer-wip' -or
+    $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP) { throw 'Incorrect qualification lane.' }
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class PickerProbe {
+    delegate bool Callback(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Callback callback, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,StringBuilder name,int n);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr w,uint kind);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr w);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr w);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w,int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr w);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr w,uint message,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendText(IntPtr w,uint m,IntPtr p,string s,uint flags,uint ms,out IntPtr result);
+    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)]
+    static extern IntPtr ReadText(IntPtr w,uint m,IntPtr p,StringBuilder s,uint flags,uint ms,out IntPtr result);
+    public static bool Own(IntPtr window,uint pid) {
+        uint observed; return window!=IntPtr.Zero && GetWindowThreadProcessId(window,out observed)!=0 && observed==pid;
+    }
+    public static string Kind(IntPtr window) {
+        var name=new StringBuilder(128); GetClassName(window,name,128); return name.ToString();
+    }
+    public static IntPtr[] Top(uint pid) {
+        var windows=new List<IntPtr>(); EnumWindows((w,_)=>
+        {if(Own(w,pid)&&IsWindowVisible(w))windows.Add(w);return true;},IntPtr.Zero);
+        return windows.ToArray();
+    }
+    public static IntPtr[] NameEdits(IntPtr dialog,uint pid) {
+        var windows=new List<IntPtr>(); EnumChildWindows(dialog,(w,_)=>{
+            if(!Own(w,pid)||!IsWindowVisible(w)||Kind(w)!="Edit")return true;
+            if(GetDlgCtrlID(w)==1152){windows.Add(w);return true;}
+            for(var parent=GetParent(w);parent!=IntPtr.Zero&&parent!=dialog;parent=GetParent(parent)){
+                if(GetDlgCtrlID(parent)==1148){windows.Add(w);break;}
+            }
+            return true;
+        },IntPtr.Zero);
+        return windows.ToArray();
+    }
+    public static bool SetVerify(IntPtr w,string text) {
+        IntPtr result;
+        if(SendText(w,12,IntPtr.Zero,text,2,2000,out result)==IntPtr.Zero||result==IntPtr.Zero)return false;
+        var actual=new StringBuilder(2048);
+        return ReadText(w,13,new IntPtr(actual.Capacity),actual,2,2000,out result)!=IntPtr.Zero&&actual.ToString()==text;
+    }
+}
+'@
+function Await([scriptblock]$Test,[string]$Label) {
+    for ($i=0; $i -lt 100; $i++) {
+        $p.Refresh(); if ($p.HasExited) { throw "Preview quit before $Label." }
+        $r = & $Test
+        if ($r) { return $r }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Timeout waiting for $Label."
+}
+function OwnedButton([IntPtr]$parent,[int]$Id) {
+    $b=[PickerProbe]::GetDlgItem($parent,$Id)
+    if ([PickerProbe]::Own($b,[uint32]$p.Id) -and [PickerProbe]::Kind($b) -ceq 'Button' -and
+        [PickerProbe]::IsWindowVisible($b) -and [PickerProbe]::IsWindowEnabled($b)) { return $b }
+}
+function Click([IntPtr]$window,[int]$id) {
+    $b=Await { OwnedButton $window $id } "button $id"
+    if (-not [PickerProbe]::PostMessage($window,0x111,[IntPtr]$id,$b)) { throw "Could not click own button $id." }
+}
+function Dialog {
+    Await {
+        foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
+            if ([PickerProbe]::Kind($w) -ceq '#32770' -and [PickerProbe]::GetWindow($w,4) -eq $main -and (OwnedButton $w 1)) { return $w }
+        }
+    } 'owned common file dialog'
+}
+function Submit([IntPtr]$dialog,[string]$path) {
+    $edit=Await {
+        $matches=@([PickerProbe]::NameEdits($dialog,[uint32]$p.Id))
+        if ($matches.Count -eq 1) { return $matches[0] }
+    } 'filename edit field'
+    if (-not [PickerProbe]::SetVerify($edit,$path)) { throw 'Filename did not round-trip via the native edit control.' }
+    Click $dialog 1
+    [void](Await { -not [PickerProbe]::IsWindow($dialog) } 'closed file dialog')
+}
+function Run-Quiet([string]$file,[string]$arguments) {
+    $proc=Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+    try {
+        if (-not $proc.WaitForExit(90000)) { throw 'Installer operation timed out.' }
+        if ($proc.ExitCode -ne 0) { throw "Installer exit $($proc.ExitCode)." }
+    } finally { if (-not $proc.HasExited) {$proc.Kill()} }
+}
+
+$base=Join-Path $env:RUNNER_TEMP ('Integrated picker '+[Guid]::NewGuid().ToString('N'))
+$dir=Join-Path $base 'Install'
+$docs=Join-Path $base ('Test '+[char]0x96ea)
+$profile=Join-Path $base 'LocalAppData'
+foreach ($folder in @($docs,$profile)) { [void][IO.Directory]::CreateDirectory($folder) }
+$setup=@(Get-ChildItem 'dist/rust-windows-x64' -File -Filter '*-Setup.exe')
+if ($setup.Count -ne 1) { throw 'Expected one integrated installer.' }
+$record=Join-Path $docs ('Recording '+[char]0x96ea+'.csv')
+$out=Join-Path $docs ('Summary '+[char]0x96ea+'.txt')
+$sentinel=Join-Path $docs 'Unrelated.txt'
+Copy-Item 'examples/synthetic-frames.csv' -Destination $record
+[IO.File]::WriteAllText($sentinel,'untouched')
+$hash=(Get-FileHash -LiteralPath $record).Hash
+$sentinelHash=(Get-FileHash -LiteralPath $sentinel).Hash
+$original=[string]$env:LOCALAPPDATA
+$p=$null
+$installerHash=$null
+$writtenHash=$null
+try {
+    $env:LOCALAPPDATA=$profile
+    Run-Quiet $setup[0].FullName ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="'+$dir+'"')
+    $exe=Join-Path $dir 'FramePreset.exe'
+    $installerHash=(Get-FileHash -LiteralPath $exe).Hash
+    $pack=Get-Content 'dist/rust-windows-x64/build-receipt.json' -Raw | ConvertFrom-Json
+    if ($installerHash -ine $pack.appExeSha256) { throw 'Installed binary does not match the reviewed build receipt.' }
+    $p=Start-Process $exe -WorkingDirectory $docs -ArgumentList @('--language','en-US') -PassThru
+    $main=Await {
+        foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
+            if (OwnedButton $w 103) { return $w }
+        }
+    } 'ordinary dashboard'
+    Click $main 103
+    $open=Dialog
+    Submit $open $record
+    Click $main 116
+    $cancel=Dialog
+    Click $cancel 2
+    [void](Await { -not [PickerProbe]::IsWindow($cancel) } 'save cancellation')
+    if (@(Get-ChildItem -LiteralPath $docs -Force).Count -ne 2) { throw 'Cancellation created unexpected entries.' }
+    Click $main 116
+    $save=Dialog
+    Submit $save $out
+    [void](Await {Test-Path -LiteralPath $out -PathType Leaf} 'printed report')
+    $bytes=[IO.File]::ReadAllBytes($out)
+    $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+    if ($bytes.Length -lt 70 -or $bytes.Length -gt 8192 -or $text -notmatch '(?i)present' -or $text -notmatch '(?m)^Process ID: 42\r?$' -or
+        $text.Contains($record) -or $text.Contains('0xABC')) { throw 'Invalid or disclosing summary.' }
+    if ((Get-FileHash -LiteralPath $record).Hash -ne $hash -or
+        (Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash -or
+        @(Get-ChildItem -LiteralPath $docs -Force).Count -ne 3) { throw 'Unexpected changes to source or output directory.' }
+    $writtenHash=(Get-FileHash -LiteralPath $out).Hash
+    if (-not [PickerProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) -or -not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Dashboard failed to close normally.' }
+} finally {
+    if ($null -ne $p -and -not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
+    try {
+        $remove=@(Get-ChildItem -LiteralPath $dir -File -Filter 'unins*.exe' -ErrorAction SilentlyContinue)
+        if ($remove.Count -eq 1) { Run-Quiet $remove[0].FullName '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
+    } finally {
+        $env:LOCALAPPDATA=$original
+        Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+[ordered]@{
+  status='passed'; revision=$env:GITHUB_SHA; installedExeSha256=$installerHash; summarySha256=$writtenHash
+  sourceUnchanged=$true; cancelSilent=$true; normalDashboardAndNativeDialogs=$true
+  ordinaryAccountClaim=$false; liveGameClaim=$false
+} | ConvertTo-Json | Set-Content -LiteralPath 'dist/rust-windows-x64/installed-picker-receipt.json' -Encoding utf8

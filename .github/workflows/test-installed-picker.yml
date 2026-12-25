@@ -1,0 +1,44 @@
+name: Qualify the installed FramePreset file dialogs
+
+on:
+  push:
+    branches: [rust-integrated-installer-wip]
+    paths:
+      - '.github/workflows/test-installed-picker.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: framepreset-installed-picker-qualification
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-integrated-installer-wip' && contains(github.event.head_commit.message, '[qualify-installed-picker]')
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the scope and build the installer
+        shell: pwsh
+        run: |
+          $reviewed = 'f7c374acfc32149fecb63ef69641ae0d37a3df41'
+          if ((git rev-parse HEAD^).Trim() -ne $reviewed) { throw 'Unexpected product parent.' }
+          $paths = (git diff --name-only $reviewed HEAD | Sort-Object) -join '|'
+          if ($paths -ne '.github/workflows/test-installed-picker.yml|tools/windows/test-installed-picker.ps1') { throw 'Unexpected changed input.' }
+          ./tools/windows/build-native-rust.ps1
+      - name: Exercise the installed application and actual Windows dialogs
+        shell: pwsh
+        run: ./tools/windows/test-installed-picker.ps1
+      - name: Keep verification receipt only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: FramePreset-Installed-Picker-Receipt
+          path: dist/rust-windows-x64/installed-picker-receipt.json
+          if-no-files-found: error
+          retention-days: 7
