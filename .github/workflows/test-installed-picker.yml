@@ -23,7 +23,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 2
+          # The reviewed product baseline must remain reachable across test-only updates.
+          fetch-depth: 0
       - name: Verify the scope and build the installer
         shell: pwsh
         run: |
