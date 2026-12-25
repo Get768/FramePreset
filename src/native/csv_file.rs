@@ -42,8 +42,16 @@ extern "system" {
 pub enum LoadError { Location, Unreadable, TooLarge, Parser(frame_analysis::Error) }
 
 pub unsafe fn pick(w:HWND,title:&str)->Result<Option<String>,LoadError> {
+    pick_filtered(w,title,"PresentMon CSV (*.csv)\0*.csv\0")
+}
+
+pub(super) unsafe fn pick_game(w:HWND,title:&str)->Result<Option<String>,LoadError> {
+    pick_filtered(w,title,"Windows EXE (*.exe)\0*.exe\0")
+}
+
+unsafe fn pick_filtered(w:HWND,title:&str,filter:&str)->Result<Option<String>,LoadError> {
     let mut buffer=[0u16;4096];
-    let filter=utf16("PresentMon CSV (*.csv)\0*.csv\0");
+    let filter=utf16(filter);
     let caption=utf16(title);
     let mut config:OpenDialog=zeroed();
     config.size=size_of::<OpenDialog>() as u32;

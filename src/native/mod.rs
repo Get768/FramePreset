@@ -235,7 +235,7 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             cancel_motion(w);
             preset_ui::command(w,a as u16);
         }
-        0x0111 if (matches!(a as u16,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN) && (a>>16) as u16==0)
+        0x0111 if (matches!(a as u16,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|steam_ui::GAME_EXE|preset_ui::OPEN) && (a>>16) as u16==0)
             || (a as u16==steam_ui::LIST && (a>>16) as u16==1) => {
             cancel_motion(w);
             steam_ui::command(w,a as u16);
@@ -257,7 +257,7 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             }
         }
         0x0201 => { cancel_motion(w); return DefWindowProcW(w,msg,a,b); }
-        0x002B if (matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|csv_ui::EXPORT|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK) || compare_ui::is_button(a as u16)) && b!=0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
+        0x002B if (matches!(a as u16,TOGGLE|csv_ui::OPEN|csv_ui::BACK|csv_ui::RETRY|csv_ui::EXPORT|steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|steam_ui::GAME_EXE|preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK) || compare_ui::is_button(a as u16)) && b!=0 => { paint_button(w, &*(b as *const DRAWITEM)); return 1; }
         WM_TIMER => match a {
             T_MOTION => tick_motion(w),
             T_SENSOR => {
@@ -681,7 +681,7 @@ unsafe fn paint_button(w:HWND,item:&DRAWITEM) {
     let id=item.control as u16;
     let label=if item.control==u32::from(TOGGLE) {if is_active {copy().stop}else{copy().start}}
         else if matches!(id,preset_ui::OPEN|preset_ui::RUN|preset_ui::BACK){preset_ui::label(id)}
-        else if matches!(id,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK){steam_ui::label(id)}
+        else if matches!(id,steam_ui::NAV|steam_ui::SCAN|steam_ui::PICK|steam_ui::BACK|steam_ui::GAME_EXE){steam_ui::label(id)}
         else if compare_ui::is_button(id){compare_ui::caption(id,logical(w).compact)}
         else{csv_ui::label(id)};
     text(item.dc,Rect::new(0,0,width,height),d,label,14,true,p::ON_ACCENT,true);

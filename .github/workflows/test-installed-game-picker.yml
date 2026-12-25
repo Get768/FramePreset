@@ -1,0 +1,24 @@
+name: Qualify installed standalone game picker
+on:
+  push:
+    branches: [rust-standalone-unity-ui-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-standalone-unity-ui-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install exact app and exercise native EXE picker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '31a265a63be144cb065d97d61e19071883a4b83a') { throw 'Unexpected parent' }
+          ./tools/windows/build-native-rust.ps1
+          ./tools/windows/test-installed-game-picker.ps1

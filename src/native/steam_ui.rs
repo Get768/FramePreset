@@ -10,6 +10,7 @@ pub const SCAN:u16=108;
 pub const PICK:u16=109;
 pub const BACK:u16=110;
 pub const LIST:u16=111;
+pub const GAME_EXE:u16=126;
 pub const TIMER:usize=7;
 pub const DEADLINE:usize=8;
 const EXPECTED_FIXTURE:u32=989_898_901;
@@ -24,7 +25,7 @@ pub struct Pane {
 }
 
 #[derive(Clone,Copy)]
-struct Controls {nav:HWND, scan:HWND, pick:HWND, back:HWND, list:HWND, preview:HWND}
+struct Controls {nav:HWND, scan:HWND, pick:HWND, back:HWND, list:HWND, preview:HWND, game_exe:HWND}
 
 #[repr(C)]
 struct Browse {
@@ -45,6 +46,11 @@ extern "system" {
     fn CoTaskMemFree(block:Handle);
 }
 
+#[link(name="user32")]
+extern "system" {
+    fn MessageBoxW(owner:HWND,text:*const u16,caption:*const u16,flags:u32)->i32;
+}
+
 fn tr(row:[&'static str;10])->&'static str {
     let n=with(|s|s.language).unwrap_or_default();
     row.get(n).copied().unwrap_or(row[0])
@@ -53,6 +59,7 @@ fn tr(row:[&'static str;10])->&'static str {
 pub fn label(id:u16)->&'static str{
     match id {
         NAV=>"Steam",
+        GAME_EXE=>tr(["Check game EXE…","Проверить EXE игры…","Comprobar EXE del juego…","Verificar EXE do jogo…","Spiel-EXE prüfen…","Vérifier l’EXE du jeu…","检查游戏 EXE…","ゲームの EXE を確認…","Oyun EXE’sini denetle…","Sprawdź EXE gry…"]),
         SCAN=>tr(["Scan Steam","Проверить Steam","Buscar en Steam","Buscar no Steam","Steam prüfen","Analyser Steam","扫描 Steam","Steam を調べる","Steam’i tara","Skanuj Steam"]),
         PICK=>tr(["Choose library…","Выбрать папку…","Elegir biblioteca…","Escolher biblioteca…","Bibliothek wählen…","Choisir une bibliothèque…","选择游戏库…","ライブラリを選択…","Kitaplık seç…","Wybierz bibliotekę…"]),
         BACK=>tr(["Back to overview","Назад к обзору","Volver al resumen","Voltar à visão geral","Zur Übersicht","Retour à l’aperçu","返回概览","概要に戻る","Genel bakışa dön","Wróć do przeglądu"]),
@@ -77,11 +84,12 @@ pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
     let c=Controls {
         nav:button(NAV,0x5001_000B),scan:button(SCAN,0x4001_000B),pick:button(PICK,0x4001_000B),
         back:button(BACK,0x4001_000B),
+        game_exe:button(GAME_EXE,0x4001_000B),
         preview:button(super::preset_ui::OPEN,0x4001_000B),
         list:CreateWindowExW(0x0200,utf16("LISTBOX").as_ptr(),utf16("").as_ptr(),0x4021_0101,
             0,0,10,10,w,LIST as usize as Handle,instance,null_mut()),
     };
-    if [c.nav,c.scan,c.pick,c.back,c.list,c.preview].iter().any(|h|h.is_null()){
+    if [c.nav,c.scan,c.pick,c.back,c.list,c.preview,c.game_exe].iter().any(|h|h.is_null()){
         return Err("Could not create the Steam inventory controls.".into());
     }
     SendMessageW(c.list,0x0030,GetStockObject(17) as usize,1);
@@ -90,7 +98,7 @@ pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
 }
 pub unsafe fn relabel(){
     if let Some(c)=with(|s|s.steam.controls).flatten() {
-        for (h,id) in [(c.nav,NAV),(c.scan,SCAN),(c.pick,PICK),(c.back,BACK)]{
+        for (h,id) in [(c.nav,NAV),(c.scan,SCAN),(c.pick,PICK),(c.back,BACK),(c.game_exe,GAME_EXE)]{
             SetWindowTextW(h,utf16(if id==super::preset_ui::OPEN{super::preset_ui::label(id)}else{label(id)}).as_ptr());InvalidateRect(h,null(),0);
         }
         SetWindowTextW(c.preview,utf16(super::preset_ui::label(super::preset_ui::OPEN)).as_ptr());
@@ -108,12 +116,13 @@ pub unsafe fn layout(w:HWND){
     if show {
         mv(c.scan,x,y,120,36);mv(c.pick,x+131,y,170,36);mv(c.back,x+312,y,169,36);
         let bottom=client(w).bottom*96/dpi(w) as i32;
-        let room=(bottom-y-if can_preview {202}else{158}).max(80);
+        let room=(bottom-y-202).max(80);
         mv(c.preview,x,bottom-106,195,36);
+        mv(c.game_exe,x+206,bottom-106,232,36);
         mv(c.list,x,y+72,(l.main.w-28).max(12),room);
         if !b.is_null(){ShowWindow(b,0);}
     }
-    for (h,show) in [(c.nav,!csv&&!show&&!preset&&!comparison),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show),(c.preview,can_preview)] {
+    for (h,show) in [(c.nav,!csv&&!show&&!preset&&!comparison),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show),(c.preview,can_preview),(c.game_exe,show)] {
         ShowWindow(h,if show{5}else{0});
     }
 }
@@ -142,6 +151,37 @@ pub unsafe fn command(w:HWND,id:u16){
             super::layout_control(w);InvalidateRect(w,null(),0);
         }
         SCAN=>start(w,None,false),
+        GAME_EXE if visible()=>{
+            let outcome=match super::csv_file::pick_game(w,label(GAME_EXE)) {
+                Ok(None)=>return,
+                Ok(Some(path))=>crate::steam_discovery::standalone_unity_monitor_hint(std::path::Path::new(&path)),
+                Err(_)=>false,
+            };
+            let status=if outcome {
+                tr(["Standalone Unity game. Monitoring only; no settings can be changed.",
+                    "Игра Unity. Только наблюдение: настройки не меняются.",
+                    "Juego Unity independiente. Solo supervisión; no se cambian ajustes.",
+                    "Jogo Unity independente. Só monitoramento; sem alterações.",
+                    "Eigenständiges Unity-Spiel. Nur Überwachung, keine Änderungen.",
+                    "Jeu Unity autonome. Surveillance uniquement, sans modification.",
+                    "独立 Unity 游戏。仅监测，不修改设置。",
+                    "単体の Unity ゲームです。監視のみで設定は変更しません。",
+                    "Bağımsız Unity oyunu. Yalnızca izleme; ayarlar değişmez.",
+                    "Samodzielna gra Unity. Tylko monitorowanie; bez zmian ustawień."])
+            } else {
+                tr(["This file was not recognized as a standalone Unity game.",
+                    "Не удалось распознать отдельную игру Unity.",
+                    "No se reconoció un juego Unity independiente.",
+                    "O arquivo não foi reconhecido como jogo Unity independente.",
+                    "Keine eigenständige Unity-Installation erkannt.",
+                    "Aucun jeu Unity autonome n’a été reconnu.",
+                    "未识别为独立 Unity 游戏。",
+                    "単体の Unity ゲームとして認識されませんでした。",
+                    "Bağımsız bir Unity oyunu tanınmadı.",
+                    "Nie rozpoznano samodzielnej gry Unity."])
+            };
+            MessageBoxW(w,utf16(status).as_ptr(),utf16(label(GAME_EXE)).as_ptr(),0x40);
+        }
         PICK=>{ if let Some(path)=choose(w){start(w,Some(path),false);} }
         id if id==super::preset_ui::OPEN=>{
             if visible()&&!super::preset_ui::busy(){
