@@ -149,11 +149,11 @@ function Invoke-OfflineCsvSmoke([string]$App, $Proof, $Fixture, [string]$Directo
 
 function Confirm-ReviewedCsvExportSources([string]$Repository) {
     $expected = [ordered]@{
-        'src/main.rs'='cf87121b468d3400d3c7adeab5c87b3f3be5beebfa3b6656cec88e34e44e5bbf'
+        'src/main.rs'='813906720f69528e55541dc9bbe9676449a7a8132566281797b7425f20fa9b7a'
         'src/csv_model.rs'='1f01dc917c94dd4133670b25f4b296dd58a6a3b7b56bd3d3012fddcdf749818d'
-        'src/native/csv_file.rs'='3e2718c3bac24b960ac2ad39c4344d40f676595e4967ae881b0e6efa58a10cec'
+        'src/native/csv_file.rs'='a3857db291b78e30776d6a25c647ad8c7b06ec805c0fb353a919a56f87969a99'
         'src/native/csv_ui.rs'='b10e9fb42bad1e98bed48b6693b5b85912430f383fbfb1a48ae3a4c210c48e86'
-        'src/native/mod.rs'='019e98a281fe50d148a79956e524ca8ba8f310f14b4e62b84ba2c73bf6ecf996'
+        'src/native/mod.rs'='2ebae3e6939ea9e285887375a0a3251c2f054482809231bff3f7b1e3dff48e62'
     }
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     foreach ($relative in $expected.Keys) {
