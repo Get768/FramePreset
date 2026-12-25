@@ -1,0 +1,167 @@
+"""Launch the pinned real game with a non-elevated token on a disposable desktop."""
+from ctypes import Structure, POINTER, WINFUNCTYPE, byref, c_size_t, c_ubyte, c_void_p, cast, create_unicode_buffer, get_last_error, sizeof, WinDLL
+from ctypes import wintypes as w
+from hashlib import sha256
+from pathlib import Path, PurePosixPath
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zipfile
+
+from importlib.util import module_from_spec, spec_from_file_location
+spec = spec_from_file_location("itch_guest", Path(__file__).with_name("test-official-itch-classifier.py"))
+guest = module_from_spec(spec)
+spec.loader.exec_module(guest)
+need = guest.need
+
+k = WinDLL("kernel32", use_last_error=True)
+a = WinDLL("advapi32", use_last_error=True)
+u = WinDLL("user32", use_last_error=True)
+
+
+def fn(dll, name, args, rest=w.BOOL):
+    f = getattr(dll, name)
+    f.argtypes, f.restype = args, rest
+    return f
+
+
+class Startup(Structure):
+    _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
+                ("x", w.DWORD), ("y", w.DWORD), ("width", w.DWORD), ("height", w.DWORD),
+                ("cols", w.DWORD), ("rows", w.DWORD), ("fill", w.DWORD), ("flags", w.DWORD),
+                ("show", w.WORD), ("reserved_bytes", w.WORD), ("reserved2", c_void_p),
+                ("stdin", w.HANDLE), ("stdout", w.HANDLE), ("stderr", w.HANDLE)]
+
+
+class Child(Structure):
+    _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
+
+
+close = fn(k, "CloseHandle", [w.HANDLE])
+open_token = fn(a, "OpenProcessToken", [w.HANDLE, w.DWORD, POINTER(w.HANDLE)])
+token_info = fn(a, "GetTokenInformation", [w.HANDLE, w.DWORD, c_void_p, w.DWORD, POINTER(w.DWORD)])
+restricted_token = fn(a, "CreateRestrictedToken", [w.HANDLE, w.DWORD, w.DWORD, c_void_p, w.DWORD, c_void_p,
+                                                    w.DWORD, c_void_p, POINTER(w.HANDLE)])
+get_count = fn(a, "GetSidSubAuthorityCount", [c_void_p], POINTER(c_ubyte))
+get_rid = fn(a, "GetSidSubAuthority", [c_void_p, w.DWORD], POINTER(w.DWORD))
+create_desktop = fn(u, "CreateDesktopW", [w.LPCWSTR, w.LPCWSTR, c_void_p, w.DWORD, w.DWORD, c_void_p], w.HANDLE)
+create_process = fn(a, "CreateProcessAsUserW", [w.HANDLE, w.LPCWSTR, w.LPWSTR, c_void_p, c_void_p, w.BOOL,
+                                                  w.DWORD, c_void_p, w.LPCWSTR, POINTER(Startup), POINTER(Child)])
+poll = fn(k, "WaitForSingleObject", [w.HANDLE, w.DWORD], w.DWORD)
+terminate = fn(k, "TerminateProcess", [w.HANDLE, w.UINT])
+resume = fn(k, "ResumeThread", [w.HANDLE], w.DWORD)
+
+
+def ok(value, label):
+    need(value, f"{label} failed (Windows {get_last_error()})")
+
+
+def medium_or_lower(token):
+    size = w.DWORD()
+    elevated = w.DWORD()
+    ok(token_info(token, 20, byref(elevated), sizeof(elevated), byref(size)), "TokenElevation")
+    need(elevated.value == 0, "Refusing to run the game with an elevated token")
+    token_info(token, 25, None, 0, byref(size))
+    need(0 < size.value <= 4096, "Unexpected integrity label size")
+    buffer = (c_ubyte * size.value)()
+    ok(token_info(token, 25, byref(buffer), size, byref(size)), "TokenIntegrityLevel")
+    sid = cast(buffer, POINTER(c_void_p))[0]
+    count = get_count(sid)[0]
+    need(count > 0 and get_rid(sid, count - 1)[0] <= 0x2000, "Refusing an above-medium integrity token")
+
+
+def sample(exe, root):
+    restricted, original, child_token = w.HANDLE(), w.HANDLE(), w.HANDLE()
+    child = Child()
+    desktop = None
+    home = root / "Home"
+    for path in [home, home / "Local", home / "Roaming", home / "Temp"]:
+        path.mkdir()
+    log = root / "Player.log"
+    name = "FramePresetQA_" + uuid.uuid4().hex
+    try:
+        proc = fn(k, "GetCurrentProcess", [], w.HANDLE)()
+        ok(open_token(proc, 0x000B, byref(original)), "Open own token")
+        # DISABLE_MAX_PRIVILEGE | LUA_TOKEN. Never relax software restrictions.
+        ok(restricted_token(original, 5, 0, None, 0, None, 0, None, byref(restricted)), "Create restricted token")
+        medium_or_lower(restricted)
+        desktop = create_desktop(name, None, None, 0, 0x01ff, None)
+        ok(desktop, "Create disposable desktop")
+        initial = Startup()
+        initial.cb = sizeof(initial)
+        initial.desktop = "WinSta0\\" + name
+        system = os.environ["SystemRoot"]
+        env = {"SystemRoot": system, "WINDIR": system, "PATH": system + "\\System32",
+               "USERPROFILE": str(home), "APPDATA": str(home / "Roaming"),
+               "LOCALAPPDATA": str(home / "Local"), "TEMP": str(home / "Temp"), "TMP": str(home / "Temp")}
+        block = create_unicode_buffer("\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda p:p[0].lower())) + "\0\0")
+        args = create_unicode_buffer(subprocess.list2cmdline([str(exe), "-batchmode", "-nographics", "-logFile", str(log)]))
+        ok(create_process(restricted, str(exe), args, None, None, False, 0x404, block,
+                          str(exe.parent), byref(initial), byref(child)), "Start restricted suspended game")
+        ok(open_token(child.process, 8, byref(child_token)), "Open own child token")
+        medium_or_lower(child_token)
+        need(resume(child.thread) != 0xffffffff, "Resume exact game process failed")
+        finish = time.monotonic() + 22
+        while time.monotonic() < finish:
+            if log.is_file():
+                with log.open("rb") as stream:
+                    content = stream.read(1_000_000)
+                if b"Initialize engine version:" in content and (b"NullGfxDevice" in content or b"Renderer: Null" in content):
+                    print("FRAMEPRESET_ITCH_GAME_BOOT_PASS official=yes non_elevated=yes desktop=isolated unity_started=yes graphics=none overlay=not_tested")
+                    return
+            if poll(child.process, 100) != 0x102:
+                break
+        raise RuntimeError("The exact restricted Unity game did not reach its headless initialization marker")
+    finally:
+        if child.process:
+            if poll(child.process, 0) == 0x102:
+                terminate(child.process, 0)
+                poll(child.process, 3000)
+            close(child.process)
+        for h in (child.thread, child_token, restricted, original):
+            if h:
+                close(h)
+        if desktop:
+            fn(u, "CloseDesktop", [w.HANDLE])(desktop)
+
+
+def main(scratch):
+    raw = guest.archive_bytes()
+    need(len(raw) == guest.ARCHIVE_SIZE and sha256(raw).hexdigest() == guest.ARCHIVE,
+         "Official archive failed its original pin")
+    with tempfile.TemporaryDirectory(prefix="FramePreset restricted Unity ", dir=scratch) as area:
+        root = Path(area)
+        game = root / "Game"
+        game.mkdir()
+        archive = root / "game.zip"
+        archive.write_bytes(raw)
+        with zipfile.ZipFile(archive) as z:
+            infos = z.infolist()
+            need(len(infos) == 155 and sum(i.file_size for i in infos) < 100_000_000, "Unexpected ZIP layout")
+            seen = set()
+            for item in infos:
+                parts = PurePosixPath(item.filename).parts
+                need(parts and all(re.fullmatch(r"[A-Za-z0-9_. /()\-]+", part) and not part.endswith((".", " "))
+                                   and part not in {".", ".."} for part in parts)
+                     and not stat.S_ISLNK(item.external_attr >> 16)
+                     and item.filename.casefold() not in seen, "Unexpected ZIP entry type or name")
+                seen.add(item.filename.casefold())
+                dst = game.joinpath(*parts)
+                if item.is_dir():
+                    dst.mkdir(parents=True, exist_ok=True)
+                else:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    with dst.open("xb") as out:
+                        out.write(z.read(item))
+        for name, digest in guest.LEAVES.items():
+            need(sha256((game / name).read_bytes()).hexdigest() == digest, "Game payload changed")
+        sample(game / "ODJ1008.exe", root)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve())
