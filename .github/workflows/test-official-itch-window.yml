@@ -1,0 +1,28 @@
+name: Observe a normal window from the verified itch.io game in isolation
+on:
+  push:
+    branches: [rust-official-itch-window-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-official-itch-window-wip'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Observe an exact non-elevated game window on a private desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '281ff0b6b8840f89bbd4aa237d47060bdf253ac6') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-official-itch-window.yml,tools/windows/test-official-itch-headless.py') { throw 'Unexpected qualification change scope' }
+          $build = Join-Path $env:RUNNER_TEMP 'native-control'
+          cmake -S tools/windows/restricted-loader-control -B $build -G 'Visual Studio 18 2026' -A x64
+          cmake --build $build --config Release
+          python tools/windows/test-official-itch-headless.py $env:RUNNER_TEMP (Join-Path $build 'Release/loader_probe.exe')

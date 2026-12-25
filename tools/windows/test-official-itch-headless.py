@@ -103,6 +103,32 @@ def medium_or_lower(token):
     need(integrity_rid(token) <= 0x2000, "Refusing an above-medium integrity token")
 
 
+def owned_player_window(desktop, pid):
+    callback = WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    windows = fn(u, "EnumDesktopWindows", [w.HANDLE, callback, w.LPARAM])
+    owner = fn(u, "GetWindowThreadProcessId", [w.HWND, POINTER(w.DWORD)], w.DWORD)
+    name = fn(u, "GetClassNameW", [w.HWND, w.LPWSTR, w.INT], w.INT)
+    visible = fn(u, "IsWindowVisible", [w.HWND])
+    rect = fn(u, "GetClientRect", [w.HWND, POINTER(w.RECT)])
+    owned = []
+
+    @callback
+    def visit(hwnd, _):
+        wp = w.DWORD()
+        owner(hwnd, byref(wp))
+        if wp.value == pid and visible(hwnd):
+            kind = create_unicode_buffer(128)
+            bounds = w.RECT()
+            if name(hwnd, kind, len(kind)) and kind.value == "UnityWndClass" and rect(hwnd, byref(bounds)):
+                if bounds.right - bounds.left >= 320 and bounds.bottom - bounds.top >= 200:
+                    owned.append(hwnd)
+        return True
+
+    if not windows(desktop, visit, 0):
+        return None
+    return owned[0] if len(owned) == 1 else None
+
+
 def sample(exe, root, control=False):
     restricted, original, child_token = w.HANDLE(), w.HANDLE(), w.HANDLE()
     child = Child()
@@ -129,7 +155,12 @@ def sample(exe, root, control=False):
                "USERPROFILE": str(home), "APPDATA": str(home / "Roaming"),
                "LOCALAPPDATA": str(home / "Local"), "TEMP": str(home / "Temp"), "TMP": str(home / "Temp")}
         block = create_unicode_buffer("\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda p:p[0].lower())) + "\0\0")
-        args = create_unicode_buffer(subprocess.list2cmdline([str(exe), "-batchmode", "-nographics", "-logFile", str(log)]))
+        # Headless is retained only for the authored DLL/write control. The
+        # exact game is asked for a normal windowed D3D11 startup in isolation.
+        # https://docs.unity3d.com/Manual/PlayerCommandLineArguments.html
+        mode = (["-batchmode", "-nographics"] if control else
+                ["-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "480"])
+        args = create_unicode_buffer(subprocess.list2cmdline([str(exe), *mode, "-logFile", str(log)]))
         ok(create_process(restricted, str(exe), args, None, None, False, 0x404, block,
                           str(exe.parent), byref(initial), byref(child)), "Start restricted suspended game")
         ok(open_token(child.process, 8, byref(child_token)), "Open own child token")
@@ -140,6 +171,7 @@ def sample(exe, root, control=False):
         exited = False
         for_final_read = False
         log_seen, content, engine, null_graphics = False, b"", False, False
+        last_hwnd, since = None, 0
         while for_final_read or time.monotonic() < finish:
             log_seen = log.is_file()
             content = b""
@@ -156,9 +188,14 @@ def sample(exe, root, control=False):
                 need(result.value == 0, "Loader control returned nonzero")
                 print("FRAMEPRESET_RESTRICTED_LOADER_CONTROL_PASS adjacent_dll=yes file_write=yes", flush=True)
                 return
-            if not control and engine and null_graphics:
-                print("FRAMEPRESET_ITCH_GAME_BOOT_PASS official=yes non_elevated=yes desktop=isolated unity_started=yes graphics=none overlay=not_tested")
-                return
+            if not control and not for_final_read:
+                hwnd = owned_player_window(desktop, child.pid)
+                if hwnd != last_hwnd:
+                    last_hwnd, since = hwnd, time.monotonic()
+                elif hwnd and time.monotonic() - since >= 1.0 and log_seen and len(content) > 0:
+                    print("FRAMEPRESET_ITCH_GAME_WINDOW_PASS official=yes non_elevated=yes owned_window=yes "
+                          "desktop=isolated foreground=no gameplay=not_tested fps=not_tested", flush=True)
+                    return
             if for_final_read:
                 break
             state = poll(child.process, 100)
@@ -172,8 +209,10 @@ def sample(exe, root, control=False):
         # No game output, runtime paths or environment values in CI logs.
         print(f"FRAMEPRESET_ITCH_BOOT_DIAGNOSTIC exited={int(exited)} code=0x{code.value:08x} "
               f"log={int(log_seen)} log_bytes={len(content)} engine={int(engine)} null={int(null_graphics)} "
-              f"graphics_error={int(b'Failed to initialize graphics' in content)}", flush=True)
-        raise RuntimeError("The exact restricted Unity game did not reach its headless initialization marker")
+              f"graphics_error={int(b'Failed to initialize graphics' in content)} "
+              f"mono={int(b'Mono path' in content)} d3d11={int(b'Direct3D 11' in content)} "
+              f"crash={int(b'Crash!!!' in content)} window={int(bool(last_hwnd))}", flush=True)
+        raise RuntimeError("The restricted Unity lane did not reach its requested control or window marker")
     finally:
         if child.process:
             if poll(child.process, 0) == 0x102:
