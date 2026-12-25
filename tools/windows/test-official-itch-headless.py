@@ -135,16 +135,36 @@ def sample(exe, root):
         ok(open_token(child.process, 8, byref(child_token)), "Open own child token")
         medium_or_lower(child_token)
         need(resume(child.thread) != 0xffffffff, "Resume exact game process failed")
+        print("FRAMEPRESET_ITCH_RESTRICTED_RESUME non_elevated=yes integrity_at_most_medium=yes", flush=True)
         finish = time.monotonic() + 22
-        while time.monotonic() < finish:
-            if log.is_file():
+        exited = False
+        for_final_read = False
+        log_seen, content, engine, null_graphics = False, b"", False, False
+        while for_final_read or time.monotonic() < finish:
+            log_seen = log.is_file()
+            content = b""
+            if log_seen:
                 with log.open("rb") as stream:
                     content = stream.read(1_000_000)
-                if b"Initialize engine version:" in content and (b"NullGfxDevice" in content or b"Renderer: Null" in content):
-                    print("FRAMEPRESET_ITCH_GAME_BOOT_PASS official=yes non_elevated=yes desktop=isolated unity_started=yes graphics=none overlay=not_tested")
-                    return
-            if poll(child.process, 100) != 0x102:
+            engine = b"Initialize engine version:" in content
+            null_graphics = b"NullGfxDevice" in content or b"Renderer: Null" in content
+            if engine and null_graphics:
+                print("FRAMEPRESET_ITCH_GAME_BOOT_PASS official=yes non_elevated=yes desktop=isolated unity_started=yes graphics=none overlay=not_tested")
+                return
+            if for_final_read:
                 break
+            state = poll(child.process, 100)
+            if state == 0:
+                exited = for_final_read = True  # Check the final log after buffers are flushed.
+            else:
+                need(state == 0x102, "Child wait failed")
+        code = w.DWORD()
+        ok(fn(k, "GetExitCodeProcess", [w.HANDLE, POINTER(w.DWORD)])(child.process, byref(code)),
+           "Read exact child exit status")
+        # No game output, runtime paths or environment values in CI logs.
+        print(f"FRAMEPRESET_ITCH_BOOT_DIAGNOSTIC exited={int(exited)} code=0x{code.value:08x} "
+              f"log={int(log_seen)} log_bytes={len(content)} engine={int(engine)} null={int(null_graphics)} "
+              f"graphics_error={int(b'Failed to initialize graphics' in content)}", flush=True)
         raise RuntimeError("The exact restricted Unity game did not reach its headless initialization marker")
     finally:
         if child.process:
