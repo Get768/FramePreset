@@ -187,15 +187,40 @@ def sample(exe, root, control=False):
             fn(u, "CloseDesktop", [w.HANDLE])(desktop)
 
 
+def prepare_owned_scratch(root, scratch):
+    # Only the brand-new disposable directory is changed. In particular do not
+    # touch RUNNER_TEMP, user profiles, the installer or machine-wide policy.
+    need(root.parent == scratch and root.is_dir() and not root.is_symlink() and not list(root.iterdir()),
+         "Expected a new empty run directory")
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    identity = subprocess.run([system / "whoami.exe", "/user", "/fo", "csv", "/nh"],
+                              capture_output=True, timeout=5)
+    sids = re.findall(rb'"(S-1-[0-9-]+)"', identity.stdout)
+    need(identity.returncode == 0 and len(sids) == 1, "Cannot identify only the runner's user SID")
+    user_sid = sids[0].decode("ascii")
+    # Documented per-object integrity and inheritance, no recursive command and
+    # no broad group grant. Descendants are created only after this succeeds.
+    # https://learn.microsoft.com/windows-server/administration/windows-commands/icacls
+    for args in (["/grant:r", f"*{user_sid}:(OI)(CI)M"], ["/setintegritylevel", "(OI)(CI)M"]):
+        result = subprocess.run([system / "icacls.exe", root, *args], capture_output=True, timeout=8)
+        need(result.returncode == 0, "Failed to make only the disposable sandbox writable")
+
+
 def main(scratch, control):
     raw = guest.archive_bytes()
     need(len(raw) == guest.ARCHIVE_SIZE and sha256(raw).hexdigest() == guest.ARCHIVE,
          "Official archive failed its original pin")
     with tempfile.TemporaryDirectory(prefix="FramePreset restricted Unity ", dir=scratch) as area:
         root = Path(area)
+        prepare_owned_scratch(root, scratch)
         control_run = root / "Control"
         control_run.mkdir()
-        sample(control, control_run, control=True)
+        from shutil import copyfile
+        local_control = control_run / control.name
+        copyfile(control, local_control)
+        control_dll = "framepreset_control_dll.dll"
+        copyfile(control.with_name(control_dll), control_run / control_dll)
+        sample(local_control, control_run, control=True)
         game = root / "Game"
         game.mkdir()
         archive = root / "game.zip"
