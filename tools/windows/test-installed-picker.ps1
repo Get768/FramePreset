@@ -52,6 +52,23 @@ public static class PickerProbe {
         edits.AddRange(combos);
         return edits.ToArray();
     }
+    public static IntPtr SaveNameEdit(IntPtr dialog,uint pid) {
+        var edits=new List<IntPtr>();
+        EnumChildWindows(dialog,(w,_)=>{
+            if(!Own(w,pid)||!IsWindowVisible(w)||Kind(w)!="Edit"||GetDlgCtrlID(w)!=1001)return true;
+            var combo=GetParent(w);
+            if(!Own(combo,pid)||Kind(combo)!="ComboBox"||GetDlgCtrlID(combo)!=0)return true;
+            var current=TextOf(w);
+            if(current=="FramePreset summary.txt" || current=="FramePreset summary")edits.Add(w);
+            return true;
+        },IntPtr.Zero);
+        return edits.Count==1 ? edits[0] : IntPtr.Zero;
+    }
+    static string TextOf(IntPtr w) {
+        IntPtr result;
+        var actual=new StringBuilder(2048);
+        return ReadText(w,13,new IntPtr(actual.Capacity),actual,2,2000,out result)!=IntPtr.Zero ? actual.ToString() : null;
+    }
     public static string ControlKinds(IntPtr dialog,uint pid) {
         var rows=new List<string>();
         EnumChildWindows(dialog,(w,_)=>{
@@ -93,9 +110,13 @@ function Dialog {
         }
     } 'owned common file dialog'
 }
-function Submit([IntPtr]$dialog,[string]$path) {
+function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
     Write-Output ("Owned file dialog controls: "+[PickerProbe]::ControlKinds($dialog,[uint32]$p.Id))
     $candidates=@(Await {
+        if ($isSave) {
+            $modern = [PickerProbe]::SaveNameEdit($dialog,[uint32]$p.Id)
+            if ($modern -ne [IntPtr]::Zero) { return $modern }
+        }
         $targets=@([PickerProbe]::NameEdits($dialog,[uint32]$p.Id))
         if ($targets.Count -gt 0) { return $targets }
     } 'filename edit field or its named combo')
@@ -160,7 +181,7 @@ try {
     Click $main 116
     $save=Dialog
     Write-Output "Saving synthetic summary."
-    Submit $save $out
+    Submit $save $out -isSave
     [void](Await {Test-Path -LiteralPath $out -PathType Leaf} 'printed report')
     $bytes=[IO.File]::ReadAllBytes($out)
     $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)

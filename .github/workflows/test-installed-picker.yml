@@ -5,6 +5,7 @@ on:
     branches: [rust-integrated-installer-wip]
     paths:
       - '.github/workflows/test-installed-picker.yml'
+      - 'tools/windows/test-installed-picker.ps1'
 
 permissions:
   contents: read
