@@ -163,9 +163,12 @@ function Write-Header([string]$path,[bool]$dll) {
 }
 function Find-Result([string]$expected = '') {
     foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
-        if ([PickerProbe]::Kind($w) -ceq '#32770' -and (OwnedButton $w 1) -and
-            (($expected -cne '' -and [PickerProbe]::HasExactText($w,[uint32]$p.Id,$expected)) -or
-             ($expected -ceq '' -and -not (OwnedButton $w 2)))) { return $w }
+        if ([PickerProbe]::Kind($w) -cne '#32770' -or [PickerProbe]::GetWindow($w,4) -ne $main) { continue }
+        $ok = OwnedButton $w 1
+        $cancelId = OwnedButton $w 2
+        # The single visible MessageBox button can use IDCANCEL.
+        if ([bool]$ok -eq [bool]$cancelId) { continue }
+        if ($expected -ceq '' -or [PickerProbe]::HasExactText($w,[uint32]$p.Id,$expected)) { return $w }
     }
 }
 $game=Join-Path $docs 'Игра 雪.exe'
@@ -212,7 +215,7 @@ try {
             throw
         }
         if (-not [PickerProbe]::HasExactText($result,[uint32]$p.Id,$case.text)) { throw 'Incorrect classification message.' }
-        Click $result 1
+        if (OwnedButton $result 1) { Click $result 1 } else { Click $result 2 }
         [void](Await { -not [PickerProbe]::IsWindow($result) } 'dismissed classification')
     }
     $after=@(@($game,$wrong,$player,$boot) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
