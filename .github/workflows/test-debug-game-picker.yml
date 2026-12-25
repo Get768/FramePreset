@@ -1,0 +1,25 @@
+name: Qualify standalone game picker in development build
+on:
+  push:
+    branches: [rust-standalone-unity-ui-qa]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-standalone-unity-ui-qa'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build debug app and exercise native EXE picker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne 'e970ca17fbc41e04ebbbdf3af34941290b8a1110') { throw 'Unexpected parent' }
+          rustup toolchain install 1.85.1 --profile minimal
+          cargo +1.85.1 build --locked --target x86_64-pc-windows-msvc
+          ./tools/windows/test-debug-game-picker.ps1
