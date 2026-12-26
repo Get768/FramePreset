@@ -97,13 +97,23 @@ def assert_locale(exe, cwd, idx, locale, explicit=True, first_arrow=False):
             need(send(selector, p.pid, 0x0146) == len(EXPECTED) and send(selector, p.pid, 0x0147) == idx,
                  f"{tag}: wrong native selector state")
             if first_arrow:
-                # Down on the installed native ComboBox; do not forge CBN_SELCHANGE.
-                send(selector, p.pid, 0x0100, 0x28, 0x01500001)
-                send(selector, p.pid, 0x0101, 0x28, c.c_ssize_t(0xC1500001).value)
-                need(send(selector, p.pid, 0x0147) == 1 and
-                     window_text(hwnd, p.pid) == EXPECTED[1][2] and
-                     window_text(button, p.pid) == EXPECTED[1][3],
-                     "Down did not change the native selector and dashboard to Russian")
+                # Walk by native arrow transitions without forging the selection-change notification.
+                for wanted, virtual, scan in [
+                    *((i, 0x28, 0x50) for i in range(1, len(EXPECTED))),
+                    *((i, 0x26, 0x48) for i in range(len(EXPECTED) - 2, 0, -1)),
+                ]:
+                    press = 0x01000001 | (scan << 16)
+                    send(selector, p.pid, 0x0100, virtual, press)
+                    send(selector, p.pid, 0x0101, virtual, c.c_ssize_t(press | 0xC0000000).value)
+                    selected, _, new_title, new_start = EXPECTED[wanted]
+                    need(send(selector, p.pid, 0x0147) == wanted and
+                         window_text(hwnd, p.pid) == new_title and
+                         window_text(button, p.pid) == new_start,
+                         f"Native arrow did not select and apply {selected}")
+                    live = preferences_directory() / "preferences-v1.txt"
+                    need(live.read_bytes() == f"FRAMEPRESET-RUST-PREFS 1\nlanguage={selected}\n".encode("ascii"),
+                         f"Native selection did not persist {selected}")
+                    print(f"FRAMEPRESET_KEYBOARD_TRANSITION {selected} vk={virtual:#x}", flush=True)
             for item, language in enumerate(EXPECTED):
                 n = send(selector, p.pid, 0x0149, item)
                 need(0 < n < 128, f"{tag}: invalid native selector label length")
@@ -164,7 +174,7 @@ def main():
                 uninstall, = target.glob("unins*.exe")
                 subprocess.run([uninstall, *common], check=True, timeout=90)
         need(not (target / "FramePreset.exe").exists(), "Installed executable remains")
-        print("FRAMEPRESET_INSTALLED_LANGUAGE_RESTART_PASS native_arrow=yes explicit_precedence=yes saved_restart=yes no_rewrite=yes", flush=True)
+        print("FRAMEPRESET_INSTALLED_LANGUAGE_WALK_PASS transitions=17 native_arrow=yes explicit_precedence=yes saved_restart=yes no_rewrite=yes", flush=True)
 
 
 if __name__ == "__main__":
