@@ -1,0 +1,32 @@
+name: Check reversible NTFS fixtures with a non-elevated child
+on:
+  push:
+    branches: [stk-non-elevated-fixture-wip]
+permissions:
+  contents: read
+jobs:
+  restricted-ntfs:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/stk-non-elevated-fixture-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build and verify the seven synthetic transaction cases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '22a292ef725a4b5bd3305d2c8c6a7f61f2d8c616') { throw 'Unexpected parent' }
+          $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          if ($volume.DriveType -ne [IO.DriveType]::Fixed -or $volume.DriveFormat -cne 'NTFS') { throw 'Need fixed NTFS fixture volume' }
+          $pin = '1.85.1-x86_64-pc-windows-msvc'
+          rustup toolchain install $pin --profile minimal
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'framepreset-fixture-target'
+          $events = @(cargo "+$pin" test --offline --locked --lib --no-run --message-format=json | ForEach-Object { ConvertFrom-Json $_ })
+          $bins = @($events | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable })
+          if ($bins.Count -ne 1) { throw 'Expected one native library test executable' }
+          $exe = [string]$bins[0].executable
+          python tools/windows/test-stk-restricted-fixture.py $exe $env:RUNNER_TEMP
