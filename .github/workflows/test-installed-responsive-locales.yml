@@ -1,0 +1,25 @@
+name: Verify installed localized controls across the dashboard breakpoint
+on:
+  push:
+    branches: [rust-installed-responsive-locales-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-installed-responsive-locales-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build exact reviewed installer and check native startup strings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '178c4f3c2c3d9cadd607545d01a35182f3de0d9d') { throw 'Unexpected installer baseline' }
+          ./tools/windows/build-native-rust.ps1
+          python tools/windows/test-installed-locales.py

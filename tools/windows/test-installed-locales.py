@@ -32,6 +32,11 @@ specs = {
     "GetClassNameW": ([w.HWND, w.LPWSTR, c.c_int], c.c_int),
     "GetDlgItem": ([w.HWND, c.c_int], w.HWND),
     "SendMessageTimeoutW": ([w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, c.POINTER(size_t)], w.LPARAM),
+    "GetClientRect": ([w.HWND, c.POINTER(w.RECT)], w.BOOL),
+    "GetWindowRect": ([w.HWND, c.POINTER(w.RECT)], w.BOOL),
+    "ScreenToClient": ([w.HWND, c.POINTER(w.POINT)], w.BOOL),
+    "GetDpiForWindow": ([w.HWND], w.UINT),
+    "SetWindowPos": ([w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT], w.BOOL),
     "PostMessageW": ([w.HWND, w.UINT, w.WPARAM, w.LPARAM], w.BOOL),
 }
 for name, (params, result) in specs.items():
@@ -69,6 +74,35 @@ def window_text(hwnd, pid):
     return buf.value
 
 
+def responsive(hwnd, button, selector, pid, title, caption):
+    dpi = u.GetDpiForWindow(hwnd)
+    need(72 <= dpi <= 240, "Unexpected hosted dashboard DPI")
+    origins = []
+    for width, want_compact in ((760, True), (1100, False), (760, True)):
+        need(owns(hwnd, pid) and u.SetWindowPos(hwnd, None, 0, 0, width*dpi//96, 660*dpi//96, 0x16),
+             "Cannot resize the owned dashboard")
+        send(hwnd, pid, 0)  # Drain the app's resize handling, no external window input.
+        client = w.RECT()
+        need(u.GetClientRect(hwnd, c.byref(client)) and client.bottom > 400,
+             "Unexpected dashboard client size")
+        need((client.right*96//dpi < 828) == want_compact, "Did not reach the expected layout breakpoint")
+        positions = []
+        for child in (button, selector):
+            rect = w.RECT()
+            need(owns(child, pid) and u.IsWindowVisible(child) and u.GetWindowRect(child, c.byref(rect)),
+                 "Native control vanished during resize")
+            left, right = w.POINT(rect.left, rect.top), w.POINT(rect.right, rect.bottom)
+            need(u.ScreenToClient(hwnd, c.byref(left)) and u.ScreenToClient(hwnd, c.byref(right)),
+                 "Could not map native control to the client")
+            need(0 <= left.x < right.x <= client.right and 0 <= left.y < right.y <= client.bottom,
+                 "Native control rectangle was clipped by the dashboard")
+            positions.append((left.x, left.y, right.x, right.y))
+        need(positions[1][3] < positions[0][1] and window_text(hwnd, pid) == title and
+             window_text(button, pid) == caption, "Controls overlap or lost their localized captions")
+        origins.append(positions[0][0])
+    need(origins[1] > origins[0] and origins[2] == origins[0], "Sidebar did not restore the compact control position")
+
+
 def assert_locale(exe, cwd, idx, locale):
     tag, _, title, start = locale
     with subprocess.Popen([exe, "--language", tag], cwd=cwd) as p:
@@ -101,6 +135,7 @@ def assert_locale(exe, cwd, idx, locale):
                 buf = c.create_unicode_buffer(n+1)
                 need(send(selector, p.pid, 0x0148, item, c.addressof(buf)) == n and buf.value == language[1],
                      f"{tag}: native selector label {item} differs")
+            responsive(hwnd, button, selector, p.pid, title, start)
             need(owns(hwnd, p.pid) and u.PostMessageW(hwnd, 0x0010, 0, 0), "Cannot close fixture window")
             need(p.wait(timeout=8) == 0, f"{tag}: installed application did not exit normally")
         finally:
@@ -132,7 +167,7 @@ def main():
                 uninstall, = target.glob("unins*.exe")
                 subprocess.run([uninstall, *common], check=True, timeout=90)
         need(not (target / "FramePreset.exe").exists(), "Installed executable remains")
-        print("FRAMEPRESET_INSTALLED_LOCALES_PASS 10/10", flush=True)
+        print("FRAMEPRESET_INSTALLED_RESPONSIVE_LOCALES_PASS 10/10 transitions=3 caption_and_bounds=yes", flush=True)
 
 
 if __name__ == "__main__":
