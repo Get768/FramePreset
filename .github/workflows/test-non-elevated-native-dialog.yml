@@ -19,7 +19,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '889e93aceb013539e22c4ff0431635358a459494') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne '206f137199cf53f8bece92396554e91c4acd957e') { throw 'Unexpected parent' }
           $paths = @(git diff --name-only HEAD^ HEAD)
           if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-non-elevated-native-dialog.yml,tools/windows/test-non-elevated-dialog.ps1') { throw 'Unexpected installer qualification change scope' }
           ./tools/windows/build-native-rust.ps1

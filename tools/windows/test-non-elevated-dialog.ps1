@@ -92,19 +92,6 @@ public static class PickerProbe {
         },IntPtr.Zero);
         return String.Join(",",rows);
     }
-    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)]
-    static extern IntPtr SendScalar(IntPtr w,uint m,IntPtr p,IntPtr l,uint flags,uint ms,out IntPtr result);
-    public static bool TypeVerify(IntPtr w,string text) {
-        IntPtr result;
-        if(Kind(w)!="Edit" || text.Length==0 || text.Length>260)return false;
-        // A normal edit operation, not a programmatic text reset. Only scalar
-        // system messages to the specific Edit in the test application's modal.
-        if(SendScalar(w,0xB1,IntPtr.Zero,new IntPtr(-1),2,500,out result)==IntPtr.Zero)return false;
-        foreach(char ch in text) {
-            if(SendScalar(w,0x102,new IntPtr(ch),new IntPtr(1),2,500,out result)==IntPtr.Zero)return false;
-        }
-        return TextOf(w)==text;
-    }
     public static bool SetVerify(IntPtr w,string text) {
         IntPtr result;
         if(SendText(w,12,IntPtr.Zero,text,2,2000,out result)==IntPtr.Zero||result==IntPtr.Zero)return false;
@@ -151,7 +138,9 @@ function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
     $matched=$false
     foreach ($target in $candidates) {
         if (-not [PickerProbe]::Own($target,[uint32]$p.Id)) { continue }
-        $wasTyped=if ($isSave) { [PickerProbe]::TypeVerify($target,$path) } else { [PickerProbe]::SetVerify($target,$path) }
+        # Deliver an entire Unicode string atomically to the owned filename
+        # edit. Per-code-unit WM_CHAR is affected by shell autocomplete.
+        $wasTyped=[PickerProbe]::SetVerify($target,$path)
         if ($wasTyped) { $matched=$true;break }
     }
     if (-not $matched) { throw 'Filename did not round-trip via a named native control.' }
@@ -171,6 +160,10 @@ Copy-Item (Join-Path $PSScriptRoot '../../examples/synthetic-frames.csv') -Desti
 $hash=(Get-FileHash -LiteralPath $record).Hash
 $sentinelHash=(Get-FileHash -LiteralPath $sentinel).Hash
 $sentinelTime=(Get-Item -LiteralPath $sentinel).LastWriteTimeUtc.Ticks
+function Assert-NoWorkingReport([string]$stage) {
+    $reports = @(Get-ChildItem -LiteralPath $working -Force -File | Where-Object { $_.Extension -ieq '.txt' })
+    if ($reports.Count -ne 0) { throw "Unexpected report in the dialog working directory: $stage." }
+}
 function Probe-Scratch([string]$stage) {
     $entries = @(Get-ChildItem -LiteralPath $docs -Force)
     $known = @([IO.Path]::GetFileName($record),[IO.Path]::GetFileName($sentinel),[IO.Path]::GetFileName($out))
@@ -211,10 +204,12 @@ try {
     Click $cancel 2
     [void](Await { -not [PickerProbe]::IsWindow($cancel) } 'save cancellation')
     Probe-Scratch "after-cancel"
+    Assert-NoWorkingReport "after-cancel"
     if (@(Get-ChildItem -LiteralPath $docs -Force).Count -ne 2) { throw 'Cancellation created unexpected entries.' }
     Click $main 116
     $occupied=Dialog
     Submit $occupied $sentinel -isSave
+    Assert-NoWorkingReport "occupied"
     if ((Get-FileHash -LiteralPath $sentinel).Hash -cne $sentinelHash -or
         (Get-Item -LiteralPath $sentinel).LastWriteTimeUtc.Ticks -ne $sentinelTime -or
         @(Get-ChildItem -LiteralPath $docs -Force).Count -ne 2) { throw 'Occupied report path was modified.' }
@@ -233,6 +228,7 @@ try {
         Write-Output "Synthetic output check: unexpectedFiles=$($unexpected.Count) defaultName=$default doubledExtension=$double"
         throw
     }
+    Assert-NoWorkingReport "after-save"
     $bytes=[IO.File]::ReadAllBytes($out)
     $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
     if ($bytes.Length -lt 70 -or $bytes.Length -gt 8192 -or $text -notmatch '(?i)present' -or $text -notmatch '(?m)^Process ID: 42\r?$' -or
