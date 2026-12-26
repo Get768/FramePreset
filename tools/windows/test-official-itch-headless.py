@@ -103,7 +103,7 @@ def medium_or_lower(token):
     need(integrity_rid(token) <= 0x2000, "Refusing an above-medium integrity token")
 
 
-def owned_player_window(desktop, pid):
+def owned_player_window(desktop, pid, window_class):
     callback = WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     windows = fn(u, "EnumDesktopWindows", [w.HANDLE, callback, w.LPARAM])
     owner = fn(u, "GetWindowThreadProcessId", [w.HWND, POINTER(w.DWORD)], w.DWORD)
@@ -119,7 +119,7 @@ def owned_player_window(desktop, pid):
         if wp.value == pid and visible(hwnd):
             kind = create_unicode_buffer(128)
             bounds = w.RECT()
-            if name(hwnd, kind, len(kind)) and kind.value == "UnityWndClass" and rect(hwnd, byref(bounds)):
+            if name(hwnd, kind, len(kind)) and kind.value == window_class and rect(hwnd, byref(bounds)):
                 if bounds.right - bounds.left >= 320 and bounds.bottom - bounds.top >= 200:
                     owned.append(hwnd)
         return True
@@ -129,7 +129,7 @@ def owned_player_window(desktop, pid):
     return owned[0] if len(owned) == 1 else None
 
 
-def sample(exe, root, control=False):
+def sample(exe, root, control=False, castout=False):
     restricted, original, child_token = w.HANDLE(), w.HANDLE(), w.HANDLE()
     child = Child()
     desktop = None
@@ -160,7 +160,14 @@ def sample(exe, root, control=False):
         # https://docs.unity3d.com/Manual/PlayerCommandLineArguments.html
         mode = (["-batchmode", "-nographics"] if control else
                 ["-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "640", "-screen-height", "480"])
-        args = create_unicode_buffer(subprocess.list2cmdline([str(exe), *mode, "-logFile", str(log)]))
+        if castout:
+            # Godot 3.1's documented window flags; don't edit the game's files.
+            # https://docs.godotengine.org/en/3.1/getting_started/editor/command_line_tutorial.html
+            mode = ["--video-driver", "GLES2", "--windowed", "--resolution", "640x480"]
+        cmd = [str(exe), *mode]
+        if not castout:
+            cmd += ["-logFile", str(log)]
+        args = create_unicode_buffer(subprocess.list2cmdline(cmd))
         ok(create_process(restricted, str(exe), args, None, None, False, 0x404, block,
                           str(exe.parent), byref(initial), byref(child)), "Start restricted suspended game")
         ok(open_token(child.process, 8, byref(child_token)), "Open own child token")
@@ -189,11 +196,12 @@ def sample(exe, root, control=False):
                 print("FRAMEPRESET_RESTRICTED_LOADER_CONTROL_PASS adjacent_dll=yes file_write=yes", flush=True)
                 return
             if not control and not for_final_read:
-                hwnd = owned_player_window(desktop, child.pid)
+                hwnd = owned_player_window(desktop, child.pid, "Engine" if castout else "UnityWndClass")
                 if hwnd != last_hwnd:
                     last_hwnd, since = hwnd, time.monotonic()
-                elif hwnd and time.monotonic() - since >= 1.0 and log_seen and len(content) > 0:
-                    print("FRAMEPRESET_ITCH_GAME_WINDOW_PASS official=yes non_elevated=yes owned_window=yes "
+                elif hwnd and time.monotonic() - since >= 1.0 and (castout or (log_seen and len(content) > 0)):
+                    marker = "FRAMEPRESET_CASTOUT_WINDOW_PASS" if castout else "FRAMEPRESET_ITCH_GAME_WINDOW_PASS"
+                    print(marker + " official=yes non_elevated=yes owned_window=yes "
                           "desktop=isolated foreground=no gameplay=not_tested fps=not_tested", flush=True)
                     return
             if for_final_read:
