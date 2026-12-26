@@ -69,7 +69,7 @@ def window_text(hwnd, pid):
     return buf.value
 
 
-def assert_locale(exe, cwd, idx, locale, explicit=True, first_arrow=False):
+def assert_locale(exe, cwd, idx, locale, explicit=True, first_arrow=False, one_arrow=False):
     tag, _, title, start = locale
     args = [exe, "--language", tag] if explicit else [exe]
     with subprocess.Popen(args, cwd=cwd) as p:
@@ -96,6 +96,13 @@ def assert_locale(exe, cwd, idx, locale, explicit=True, first_arrow=False):
                  f"{tag}: native dashboard title or overlay action differs")
             need(send(selector, p.pid, 0x0146) == len(EXPECTED) and send(selector, p.pid, 0x0147) == idx,
                  f"{tag}: wrong native selector state")
+            if one_arrow:
+                send(selector, p.pid, 0x0100, 0x28, 0x01500001)
+                send(selector, p.pid, 0x0101, 0x28, c.c_ssize_t(0xC1500001).value)
+                need(send(selector, p.pid, 0x0147) == 1 and
+                     window_text(hwnd, p.pid) == EXPECTED[1][2] and
+                     window_text(button, p.pid) == EXPECTED[1][3],
+                     "Down did not apply Russian to the current session")
             if first_arrow:
                 # Walk by native arrow transitions without forging the selection-change notification.
                 for wanted, virtual, scan in [
@@ -159,7 +166,28 @@ def main():
             exe = target / "FramePreset.exe"
             need(hashlib.sha256(exe.read_bytes()).hexdigest() == expected, "Installed EXE differs from build receipt")
             need(not os.path.lexists(prefs), "Installer unexpectedly created preferences")
-            assert_locale(exe, cwd, 0, EXPECTED[0], first_arrow=True)
+            assert_locale(exe, cwd, 0, EXPECTED[0], explicit=False)
+            need(not os.path.lexists(prefs), "Read-only startup created preference storage")
+            prefs.mkdir()
+            file = prefs / "preferences-v1.txt"
+            valid = b"FRAMEPRESET-RUST-PREFS 1\nlanguage=ru\n"
+            for name, fixture, repair in (
+                ("unknown-version", b"FRAMEPRESET-RUST-PREFS 2\nlocale=ja\n", False),
+                ("oversize", b"x" * 129, False),
+                ("malformed-current", b"FRAMEPRESET-RUST-PREFS 1\nlanguage=invalid\n", True),
+            ):
+                file.write_bytes(fixture)
+                initial = (file.stat().st_mtime_ns, file.read_bytes())
+                assert_locale(exe, cwd, 0, EXPECTED[0], explicit=False)
+                need((file.stat().st_mtime_ns, file.read_bytes()) == initial, "Fallback wrote preferences")
+                assert_locale(exe, cwd, 0, EXPECTED[0], explicit=False, one_arrow=True)
+                need(file.read_bytes() == (valid if repair else fixture), "Unexpected recovery write")
+                if not repair:
+                    need((file.stat().st_mtime_ns, file.read_bytes()) == initial, "Refusal rewrote preferences")
+                assert_locale(exe, cwd, int(repair), EXPECTED[int(repair)], explicit=False)
+                need({p.name for p in prefs.iterdir()} <= {"preferences-v1.txt", "preferences.lock"},
+                     "Unexpected files after installed recovery")
+                print(f"FRAMEPRESET_INSTALLED_PREF_RECOVERY_CASE {name} repair={int(repair)}", flush=True)
             file = prefs / "preferences-v1.txt"
             expected_prefs = b"FRAMEPRESET-RUST-PREFS 1\nlanguage=ru\n"
             need(file.read_bytes() == expected_prefs, "Committed language has unexpected bytes")
@@ -174,7 +202,7 @@ def main():
                 uninstall, = target.glob("unins*.exe")
                 subprocess.run([uninstall, *common], check=True, timeout=90)
         need(not (target / "FramePreset.exe").exists(), "Installed executable remains")
-        print("FRAMEPRESET_INSTALLED_LANGUAGE_WALK_PASS transitions=17 native_arrow=yes explicit_precedence=yes saved_restart=yes no_rewrite=yes", flush=True)
+        print("FRAMEPRESET_INSTALLED_PREF_RECOVERY_PASS cases=3 readonly_start=yes native_arrow=yes restart=yes", flush=True)
 
 
 if __name__ == "__main__":

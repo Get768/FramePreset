@@ -1,0 +1,26 @@
+name: Verify installed preference recovery and refusal across restart
+on:
+  push:
+    branches: [rust-installed-preference-recovery-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-installed-preference-recovery-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build exact reviewed installer and check native keyboard selection and restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '7ed03e4e0cc8f49f88ad4f2b938237b27c9abec3') { throw 'Unexpected installer baseline' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-installed-preference-recovery.yml,tools/windows/test-keyboard-language.py') { throw 'Unexpected keyboard-check diff' }
+          ./tools/windows/build-native-rust.ps1
+          python tools/windows/test-keyboard-language.py
