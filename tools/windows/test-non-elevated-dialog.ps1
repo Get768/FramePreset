@@ -92,6 +92,12 @@ public static class PickerProbe {
         },IntPtr.Zero);
         return String.Join(",",rows);
     }
+    [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW")]
+    static extern IntPtr SendScalar(IntPtr w,uint m,IntPtr p,IntPtr l,uint flags,uint ms,out IntPtr result);
+    public static bool Drain(IntPtr w) {
+        IntPtr result;
+        return SendScalar(w,0,IntPtr.Zero,IntPtr.Zero,2,3000,out result)!=IntPtr.Zero;
+    }
     public static bool SetVerify(IntPtr w,string text) {
         IntPtr result;
         if(SendText(w,12,IntPtr.Zero,text,2,2000,out result)==IntPtr.Zero||result==IntPtr.Zero)return false;
@@ -149,6 +155,7 @@ function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
         if (-not [PickerProbe]::PostMessage($accept,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not click own Save button.' }
     } else { Click $dialog 1 }
     [void](Await { -not [PickerProbe]::IsWindow($dialog) } 'closed file dialog')
+    if (-not [PickerProbe]::Drain($main)) { throw 'Dashboard did not resume after the native dialog.' }
 }
 $docs=Join-Path $Scratch ('Test '+[char]0x96ea)
 [void][IO.Directory]::CreateDirectory($docs)
@@ -210,9 +217,14 @@ try {
     $occupied=Dialog
     Submit $occupied $sentinel -isSave
     Assert-NoWorkingReport "occupied"
-    if ((Get-FileHash -LiteralPath $sentinel).Hash -cne $sentinelHash -or
-        (Get-Item -LiteralPath $sentinel).LastWriteTimeUtc.Ticks -ne $sentinelTime -or
-        @(Get-ChildItem -LiteralPath $docs -Force).Count -ne 2) { throw 'Occupied report path was modified.' }
+    Probe-Scratch "after-occupied"
+    $occupiedHashOk=(Get-FileHash -LiteralPath $sentinel).Hash -ceq $sentinelHash
+    $occupiedTimeOk=(Get-Item -LiteralPath $sentinel).LastWriteTimeUtc.Ticks -eq $sentinelTime
+    $occupiedEntries=@(Get-ChildItem -LiteralPath $docs -Force)
+    $doubled=@($occupiedEntries | Where-Object { $_.Name -ceq 'Unrelated.txt.txt' }).Count
+    $staging=@($occupiedEntries | Where-Object { $_.Name -like '.framepreset-summary-*.tmp' }).Count
+    Write-Output "FRAMEPRESET_DIALOG_OCCUPIED hash_ok=$occupiedHashOk timestamp_ok=$occupiedTimeOk entries=$($occupiedEntries.Count) doubled=$doubled staging=$staging"
+    if (-not $occupiedHashOk -or -not $occupiedTimeOk -or $occupiedEntries.Count -ne 2) { throw 'Occupied report path was modified.' }
     Click $main 116
     $save=Dialog
     Write-Output "Saving synthetic summary."
