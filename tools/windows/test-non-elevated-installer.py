@@ -162,7 +162,7 @@ def run(setup, root, wanted):
         initial = Startup()
         initial.cb = sizeof(initial)
         initial.desktop = "WinSta0\\" + name
-        def invoke(exe, options, test):
+        def invoke(exe, options, test, timeout=50000):
             child, token = Child(), w.HANDLE()
             try:
                 # Match the already-qualified private-desktop loader fixture:
@@ -174,7 +174,7 @@ def run(setup, root, wanted):
                 ok(open_token(child.process, 8, byref(token)), "Open fixture token")
                 medium_or_lower(token)
                 need(resume(child.thread) != 0xffffffff, "Resume fixture failed")
-                need(poll(child.process, 50000) == 0, f"Fixture timed out: {test}")
+                need(poll(child.process, timeout) == 0, f"Fixture timed out: {test}")
                 code = w.DWORD()
                 ok(fn(k, "GetExitCodeProcess", [w.HANDLE, POINTER(w.DWORD)])(child.process, byref(code)),
                    "Read fixture exit status")
@@ -213,6 +213,13 @@ def run(setup, root, wanted):
                 need(recording.read_bytes() == copied, "Reading the synthetic CSV modified it")
                 print("FRAMEPRESET_RESTRICTED_REPORT_PASS gui_save_control=yes synthetic=yes "
                       "locales=en-US,ru sources_unchanged=yes native_dialog=not_tested", flush=True)
+            if os.environ.get("GITHUB_REF") == "refs/heads/rust-non-elevated-native-dialog-wip":
+                shell = Path(os.environ["FRAMEPRESET_QA_PWSH"])
+                need(shell.is_absolute() and shell.is_file() and shell.name.lower() == "pwsh.exe",
+                     "Expected the workflow's trusted PowerShell host")
+                invoke(shell, ["-NoLogo", "-NoProfile", "-File", str(Path(__file__).with_name(
+                    "test-non-elevated-dialog.ps1").resolve()), "-Installed", str(image), "-Scratch", str(root)],
+                    "native-dialog", timeout=90000)
             need(sha256(image.read_bytes()).hexdigest() == wanted, "Installed image was modified")
         finally:
             # Only uninstall a program registered to the new exact scratch path.
@@ -245,7 +252,8 @@ def main(build, scratch):
     need(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
          os.environ.get("GITHUB_REPOSITORY") == "Get768/FramePreset" and
          os.environ.get("GITHUB_REF") in ("refs/heads/rust-non-elevated-installer-wip",
-                                         "refs/heads/rust-non-elevated-report-wip"),
+                                         "refs/heads/rust-non-elevated-report-wip",
+                                         "refs/heads/rust-non-elevated-native-dialog-wip"),
          "Installer check is only for the disposable hosted test")
     record = json.loads((build / "build-receipt.json").read_text(encoding="utf-8-sig"))
     wanted = record.get("appExeSha256", "").lower()
