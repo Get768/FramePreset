@@ -1,0 +1,26 @@
+name: Qualify setup and removal under a non-elevated Windows token
+on:
+  push:
+    branches: [rust-non-elevated-installer-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-non-elevated-installer-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build and test non-elevated setup, application and removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '577f5162e1f40319f96594f130d4901f8d8655bb') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-non-elevated-installer.yml,tools/windows/test-non-elevated-installer.py') { throw 'Unexpected installer qualification change scope' }
+          ./tools/windows/build-native-rust.ps1
+          python tools/windows/test-non-elevated-installer.py dist/rust-windows-x64 $env:RUNNER_TEMP
