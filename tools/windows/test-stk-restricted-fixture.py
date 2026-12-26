@@ -148,9 +148,11 @@ def run(exe, root, tests):
         for test in tests:
             child, token = Child(), w.HANDLE()
             try:
+                # Match the already-qualified private-desktop loader fixture:
+                # create suspended with a Unicode environment, without CREATE_NO_WINDOW.
                 args = create_unicode_buffer(subprocess.list2cmdline(
                     [str(exe), "--exact", test, "--test-threads=1"]))
-                ok(create_process(restricted, str(exe), args, None, None, False, 0x08000404, block,
+                ok(create_process(restricted, str(exe), args, None, None, False, 0x404, block,
                                   str(root), byref(initial), byref(child)), "Start suspended test fixture")
                 ok(open_token(child.process, 8, byref(token)), "Open fixture token")
                 medium_or_lower(token)

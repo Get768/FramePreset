@@ -19,7 +19,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne 'f72e9986b439862aebe48ba14b61a4b79b496c2d') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne '5139f3f45fca26258c8168f55ec0d576379d8e15') { throw 'Unexpected parent' }
           $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
           if ($volume.DriveType -ne [IO.DriveType]::Fixed -or $volume.DriveFormat -cne 'NTFS') { throw 'Need fixed NTFS fixture volume' }
           $pin = '1.85.1-x86_64-pc-windows-msvc'
