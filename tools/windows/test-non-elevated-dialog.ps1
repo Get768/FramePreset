@@ -98,6 +98,18 @@ public static class PickerProbe {
         IntPtr result;
         return SendScalar(w,0,IntPtr.Zero,IntPtr.Zero,2,3000,out result)!=IntPtr.Zero;
     }
+    public static bool EditSaveName(IntPtr w,string text) {
+        IntPtr result;
+        if(Kind(w)!="Edit" || text.Length<2 || text.Length>260 || text[text.Length-1]!='t')return false;
+        // Set the Unicode prefix as one string; type the ASCII suffix using the
+        // filename edit's normal path so the shell commits a changed value.
+        string prefix=text.Substring(0,text.Length-1);
+        if(!SetVerify(w,prefix))return false;
+        var end=new IntPtr(prefix.Length);
+        if(SendScalar(w,0xB1,end,end,2,1000,out result)==IntPtr.Zero)return false;
+        if(SendScalar(w,0x102,new IntPtr('t'),new IntPtr(1),2,1000,out result)==IntPtr.Zero)return false;
+        return TextOf(w)==text;
+    }
     public static bool SetVerify(IntPtr w,string text) {
         IntPtr result;
         if(SendText(w,12,IntPtr.Zero,text,2,2000,out result)==IntPtr.Zero||result==IntPtr.Zero)return false;
@@ -146,7 +158,7 @@ function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
         if (-not [PickerProbe]::Own($target,[uint32]$p.Id)) { continue }
         # Deliver an entire Unicode string atomically to the owned filename
         # edit. Per-code-unit WM_CHAR is affected by shell autocomplete.
-        $wasTyped=[PickerProbe]::SetVerify($target,$path)
+        $wasTyped=if ($isSave) { [PickerProbe]::EditSaveName($target,$path) } else { [PickerProbe]::SetVerify($target,$path) }
         if ($wasTyped) { $matched=$true;break }
     }
     if (-not $matched) { throw 'Filename did not round-trip via a named native control.' }
