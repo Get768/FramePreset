@@ -180,22 +180,32 @@ function Probe-Scratch([string]$stage) {
     $defaultName = @($unknown | Where-Object { $_.Name -ieq 'FramePreset summary.txt' }).Count
     Write-Output "FRAMEPRESET_DIALOG_SCRATCH stage=$stage entries=$($entries.Count) unknown=$($unknown.Count) desktop_ini=$metadata directories=$directories default_report=$defaultName"
 }
+# A common-file dialog can resolve shell-relative paths against the process
+# working directory. Keep that directory separate from the CSV/report canaries.
+$working = Join-Path $Scratch 'Dialog Working Directory'
+[void][IO.Directory]::CreateDirectory($working)
 $p=$null
 $writtenHash=$null
 try {
     Probe-Scratch "before-open"
-    $p=Start-Process $Installed -WorkingDirectory $docs -ArgumentList @('--language','en-US') -PassThru
+    $p=Start-Process $Installed -WorkingDirectory $working -ArgumentList @('--language','en-US') -PassThru
     if (-not [PickerProbe]::IsNonElevated([uint32]$p.Id)) { throw 'Actual dashboard token is not verified non-elevated.' }
     $main=Await {
         foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
             if (OwnedButton $w 103) { return $w }
         }
     } 'ordinary dashboard'
+    Probe-Scratch "after-launch"
     Click $main 103
     $open=Dialog
+    Probe-Scratch "open-visible"
     Write-Output "Opening synthetic CSV."
     Submit $open $record
     Probe-Scratch "after-open"
+    $workEntries = @(Get-ChildItem -LiteralPath $working -Force)
+    $knownWork = @($workEntries | Where-Object { $_.PSIsContainer -and $_.Name -in @('Recent','Microsoft','FramePresetRustPreview','AppData') }).Count
+    Write-Output "FRAMEPRESET_DIALOG_WORKING stage=after-open entries=$($workEntries.Count) known_dirs=$knownWork"
+    if (@(Get-ChildItem -LiteralPath $docs -Force).Count -ne 2) { throw 'Opening the CSV created unexpected entries in its directory.' }
     Click $main 116
     $cancel=Dialog
     Click $cancel 2
