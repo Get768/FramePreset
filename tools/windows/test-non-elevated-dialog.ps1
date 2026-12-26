@@ -155,14 +155,23 @@ function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
         if ($targets.Count -gt 0) { return $targets }
     } 'filename edit field or its named combo')
     $matched=$false
-    foreach ($target in $candidates) {
-        if (-not [PickerProbe]::Own($target,[uint32]$p.Id)) { continue }
-        # Deliver an entire Unicode string atomically to the owned filename
-        # edit. Per-code-unit WM_CHAR is affected by shell autocomplete.
-        $wasTyped=if ($isSave) { [PickerProbe]::EditSaveName($target,$path) } else { [PickerProbe]::SetVerify($target,$path) }
-        if ($wasTyped) { $matched=$true;break }
+    # The shell can populate autocomplete asynchronously after the modal
+    # becomes visible. Retry only text entry on the same owned dialog,
+    # never the acceptance action or the export itself.
+    $attempt=0
+    for ($attempt=1; $attempt -le 6 -and -not $matched; $attempt++) {
+        if (-not [PickerProbe]::IsWindow($dialog) -or [PickerProbe]::GetWindow($dialog,4) -ne $main) {
+            throw 'The verified file dialog stopped being owned by the dashboard.'
+        }
+        foreach ($target in $candidates) {
+            if (-not [PickerProbe]::Own($target,[uint32]$p.Id)) { continue }
+            $wasTyped=if ($isSave) { [PickerProbe]::EditSaveName($target,$path) } else { [PickerProbe]::SetVerify($target,$path) }
+            if ($wasTyped) { $matched=$true;break }
+        }
+        if (-not $matched) { Start-Sleep -Milliseconds 100 }
     }
-    if (-not $matched) { throw 'Filename did not round-trip via a named native control.' }
+    if (-not $matched) { throw "Filename did not round-trip through the owned dialog; locale=$Locale save=$isSave." }
+    Write-Output "FRAMEPRESET_DIALOG_FILENAME locale=$Locale save=$isSave attempt=$($attempt-1)"
     if ($isSave) {
         $accept=Await { OwnedButton $dialog 1 } 'owned Save button'
         if (-not [PickerProbe]::PostMessage($accept,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not click own Save button.' }

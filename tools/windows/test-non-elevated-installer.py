@@ -218,7 +218,7 @@ def run(setup, root, wanted):
                 need(shell.is_absolute() and shell.is_file() and shell.name.lower() == "pwsh.exe",
                      "Expected the workflow's trusted PowerShell host")
                 modal = str(Path(__file__).with_name("test-non-elevated-dialog.ps1").resolve())
-                locales = ("en-US", "ru", "es", "pt-BR", "de", "fr", "zh-Hans", "ja", "tr", "pl")
+                locales = ("tr", "pl", "en-US", "ru", "es", "pt-BR", "de", "fr", "zh-Hans", "ja")
                 for locale in locales:
                     invoke(shell, ["-NoLogo", "-NoProfile", "-File", modal, "-Installed", str(image),
                                    "-Scratch", str(root), "-Locale", locale],
