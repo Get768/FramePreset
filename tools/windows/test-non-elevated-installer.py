@@ -202,6 +202,17 @@ def run(setup, root, wanted):
             need(registration(current) == {str(installed)} and not registration(machine),
                  "Expected current-user registration only")
             invoke(image, ["--self-test"], "application")
+            if os.environ.get("GITHUB_REF") == "refs/heads/rust-non-elevated-report-wip":
+                recording = root / "Тестовая запись 東京.csv"
+                copied = (Path(__file__).resolve().parents[2] / "examples/synthetic-frames.csv").read_bytes()
+                need(0 < len(copied) < 1_000_000, "Unexpected owned synthetic CSV")
+                recording.write_bytes(copied)
+                invoke(image, ["--csv-gui-smoke", str(recording)], "open-synthetic-csv")
+                for locale in ("en-US", "ru"):
+                    invoke(image, ["--csv-export-gui-smoke", "--language", locale], "export-" + locale)
+                need(recording.read_bytes() == copied, "Reading the synthetic CSV modified it")
+                print("FRAMEPRESET_RESTRICTED_REPORT_PASS gui_save_control=yes synthetic=yes "
+                      "locales=en-US,ru sources_unchanged=yes native_dialog=not_tested", flush=True)
             need(sha256(image.read_bytes()).hexdigest() == wanted, "Installed image was modified")
         finally:
             # Only uninstall a program registered to the new exact scratch path.
@@ -233,7 +244,8 @@ def run(setup, root, wanted):
 def main(build, scratch):
     need(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
          os.environ.get("GITHUB_REPOSITORY") == "Get768/FramePreset" and
-         os.environ.get("GITHUB_REF") == "refs/heads/rust-non-elevated-installer-wip",
+         os.environ.get("GITHUB_REF") in ("refs/heads/rust-non-elevated-installer-wip",
+                                         "refs/heads/rust-non-elevated-report-wip"),
          "Installer check is only for the disposable hosted test")
     record = json.loads((build / "build-receipt.json").read_text(encoding="utf-8-sig"))
     wanted = record.get("appExeSha256", "").lower()
