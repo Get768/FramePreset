@@ -121,7 +121,7 @@ def prepare_owned_scratch(root, scratch):
 
 
 
-def run(exe, root, tests):
+def run(exe, root, tests, marker):
     restricted, original = w.HANDLE(), w.HANDLE()
     desktop = None
     home = root / "Home"
@@ -162,7 +162,7 @@ def run(exe, root, tests):
                 ok(fn(k, "GetExitCodeProcess", [w.HANDLE, POINTER(w.DWORD)])(child.process, byref(code)),
                    "Read fixture exit status")
                 need(code.value == 0, f"Fixture returned {code.value:#x}: {test}")
-                print(f"FRAMEPRESET_RESTRICTED_STK_CASE_PASS {test}", flush=True)
+                print(f"FRAMEPRESET_RESTRICTED_STK_{marker}_CASE_PASS {test}", flush=True)
             finally:
                 if child.process:
                     if poll(child.process, 0) != 0:
@@ -184,17 +184,27 @@ def run(exe, root, tests):
 
 
 def main(source, scratch):
+    lane = os.environ.get("GITHUB_REF")
+    prefix = "preset_planner::fixture_transaction::"
+    if lane == "refs/heads/stk-non-elevated-fixture-wip":
+        prefix += "fixture_stk_tests::"
+        pattern, expected, marker = r"stk_[a-z0-9_]+", 7, "FIXTURE"
+    elif lane == "refs/heads/stk-non-elevated-metadata-wip":
+        prefix += "fixture_metadata::native::"
+        cases = ("typed_xml_metadata_plain_roundtrip_preserves_supported_stream_shape",
+                 "typed_xml_metadata_declines_named_stream_before_any_replacement")
+        pattern, expected, marker = "(?:" + "|".join(map(re.escape, cases)) + ")", len(cases), "METADATA"
+    else:
+        raise RuntimeError("Unexpected hosted fixture lane")
     need(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
-         os.environ.get("GITHUB_REPOSITORY") == "Get768/FramePreset" and
-         os.environ.get("GITHUB_REF") == "refs/heads/stk-non-elevated-fixture-wip",
+         os.environ.get("GITHUB_REPOSITORY") == "Get768/FramePreset",
          "Fixture lane is only for the hosted test")
     need(source.is_file() and source.suffix.lower() == ".exe" and source.is_relative_to(scratch),
          "Expected the exact freshly built test image inside runner scratch")
-    prefix = "preset_planner::fixture_transaction::fixture_stk_tests::"
     listing = subprocess.run([source, "--list", prefix], capture_output=True, check=True, timeout=10)
     tests = [line.removesuffix(": test") for line in listing.stdout.decode("ascii").splitlines()
-             if re.fullmatch(re.escape(prefix) + r"stk_[a-z0-9_]+: test", line)]
-    need(len(tests) == len(set(tests)) == 7, "Expected exactly seven distinct STK fixture tests")
+             if re.fullmatch(re.escape(prefix) + pattern + r": test", line)]
+    need(len(tests) == len(set(tests)) == expected, "Unexpected number of named NTFS fixture tests")
     with tempfile.TemporaryDirectory(prefix="FramePreset NTFS ", dir=scratch) as area:
         root = Path(area)
         prepare_owned_scratch(root, scratch)
@@ -202,9 +212,10 @@ def main(source, scratch):
         shutil.copyfile(source, image)
         before = sha256(source.read_bytes()).digest()
         need(sha256(image.read_bytes()).digest() == before, "Fixture image changed during copy")
-        run(image, root, tests)
+        run(image, root, tests, marker)
         need(sha256(image.read_bytes()).digest() == before, "Fixture image was modified")
-    print("FRAMEPRESET_RESTRICTED_STK_FIXTURE_PASS tests=7 non_elevated=yes synthetic_only=yes real_game=no", flush=True)
+    print(f"FRAMEPRESET_RESTRICTED_STK_{marker}_PASS tests={expected} non_elevated=yes "
+          "synthetic_only=yes real_game=no", flush=True)
 
 
 if __name__ == "__main__":
