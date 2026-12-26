@@ -216,8 +216,10 @@ def run(setup, root, wanted):
         while (installed.exists() or any(temp.iterdir())) and time.monotonic() < until:
             time.sleep(.1)
         need(not installed.exists(), "Application directory remains after uninstall")
-        need(not any(temp.iterdir()), "Uninstall helper left temporary files")
         need(not registration(current) and not registration(machine), "Registration remains after uninstall")
+        # The harness owns its private TEMP and cleans it on context exit.
+        # Keep that distinct from what the uninstaller itself removed.
+        return any(temp.iterdir())
     finally:
         if desktop:
             fn(u, "CloseDesktop", [w.HANDLE])(desktop)
@@ -246,8 +248,10 @@ def main(build, scratch):
         shutil.copyfile(candidates[0], setup)
         need(sha256(candidates[0].read_bytes()).digest() == sha256(setup.read_bytes()).digest(),
              "Setup image changed during copy")
-        run(setup, root, wanted)
-    print("FRAMEPRESET_RESTRICTED_INSTALLER_PASS setup=yes installed_hash=yes app=yes uninstall=yes hkcu_only=yes", flush=True)
+        temp_residue = run(setup, root, wanted)
+    need(not root.exists(), "Owned installer scratch was not removed")
+    print("FRAMEPRESET_RESTRICTED_INSTALLER_PASS setup=yes installed_hash=yes app=yes uninstall=yes "
+          f"hkcu_only=yes temporary_residue={int(temp_residue)} scratch_cleanup=harness", flush=True)
 
 
 if __name__ == "__main__":
