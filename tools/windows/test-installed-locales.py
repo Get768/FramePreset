@@ -181,11 +181,11 @@ def assert_locale(exe, cwd, idx, locale):
                  f"{tag}: native dashboard title or overlay action differs")
             need(send(selector, p.pid, 0x0146) == len(EXPECTED) and send(selector, p.pid, 0x0147) == idx,
                  f"{tag}: wrong native selector state")
-            for item, language in enumerate(EXPECTED):
+            for item, entry in enumerate(EXPECTED):
                 n = send(selector, p.pid, 0x0149, item)
                 need(0 < n < 128, f"{tag}: invalid native selector label length")
                 buf = c.create_unicode_buffer(n+1)
-                need(send(selector, p.pid, 0x0148, item, c.addressof(buf)) == n and buf.value == language[1],
+                need(send(selector, p.pid, 0x0148, item, c.addressof(buf)) == n and buf.value == entry[1],
                      f"{tag}: native selector label {item} differs")
             responsive(hwnd, button, selector, p.pid, title, start, language, tag)
             need(owns(hwnd, p.pid) and u.PostMessageW(hwnd, 0x0010, 0, 0), "Cannot close fixture window")

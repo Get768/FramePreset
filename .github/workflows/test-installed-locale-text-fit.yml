@@ -20,6 +20,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '473b8912528367ffefe9cc8621e7f4ab64b11ac1') { throw 'Unexpected installer baseline' }
+          if ((git rev-parse HEAD^).Trim() -ne '53e1ee1836a2f20639a368c3460a0fc13dfec1e3') { throw 'Unexpected installer baseline' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-installed-locale-text-fit.yml,tools/windows/test-installed-locales.py') { throw 'Unexpected fit-check diff' }
           ./tools/windows/build-native-rust.ps1
           python tools/windows/test-installed-locales.py
