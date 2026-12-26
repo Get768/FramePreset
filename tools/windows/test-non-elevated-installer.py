@@ -217,9 +217,14 @@ def run(setup, root, wanted):
                 shell = Path(os.environ["FRAMEPRESET_QA_PWSH"])
                 need(shell.is_absolute() and shell.is_file() and shell.name.lower() == "pwsh.exe",
                      "Expected the workflow's trusted PowerShell host")
-                invoke(shell, ["-NoLogo", "-NoProfile", "-File", str(Path(__file__).with_name(
-                    "test-non-elevated-dialog.ps1").resolve()), "-Installed", str(image), "-Scratch", str(root)],
-                    "native-dialog", timeout=90000)
+                modal = str(Path(__file__).with_name("test-non-elevated-dialog.ps1").resolve())
+                locales = ("en-US", "ru", "es", "pt-BR", "de", "fr", "zh-Hans", "ja", "tr", "pl")
+                for locale in locales:
+                    invoke(shell, ["-NoLogo", "-NoProfile", "-File", modal, "-Installed", str(image),
+                                   "-Scratch", str(root), "-Locale", locale],
+                           "native-dialog-" + locale, timeout=90000)
+                print("FRAMEPRESET_RESTRICTED_NATIVE_DIALOG_LOCALES_PASS locales=" + ",".join(locales),
+                      flush=True)
             need(sha256(image.read_bytes()).hexdigest() == wanted, "Installed image was modified")
         finally:
             # Only uninstall a program registered to the new exact scratch path.

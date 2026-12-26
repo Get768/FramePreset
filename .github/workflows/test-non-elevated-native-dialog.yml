@@ -19,9 +19,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '48fa490ff4d0f01a52aceecf3882500d32022590') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne '9e732ac8900ef3609be12affe32ce06f1ac6b791') { throw 'Unexpected parent' }
           $paths = @(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-non-elevated-native-dialog.yml,tools/windows/test-non-elevated-dialog.ps1') { throw 'Unexpected installer qualification change scope' }
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-non-elevated-native-dialog.yml,tools/windows/test-non-elevated-dialog.ps1,tools/windows/test-non-elevated-installer.py') { throw 'Unexpected installer qualification change scope' }
           ./tools/windows/build-native-rust.ps1
           $env:FRAMEPRESET_QA_PWSH = Join-Path $PSHOME 'pwsh.exe'
           python tools/windows/test-non-elevated-installer.py dist/rust-windows-x64 $env:RUNNER_TEMP

@@ -1,5 +1,6 @@
 # Native modal and button regression for a verified installed image only.
-param([Parameter(Mandatory)][string]$Installed,[Parameter(Mandatory)][string]$Scratch)
+param([Parameter(Mandatory)][string]$Installed,[Parameter(Mandatory)][string]$Scratch,
+    [ValidateSet('en-US','ru','es','pt-BR','de','fr','zh-Hans','ja','tr','pl')][string]$Locale='en-US')
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or [IO.Path]::GetFileName($Installed) -cne 'FramePreset.exe' -or
     -not $Installed.StartsWith($Scratch + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
@@ -169,7 +170,7 @@ function Submit([IntPtr]$dialog,[string]$path,[switch]$isSave) {
     [void](Await { -not [PickerProbe]::IsWindow($dialog) } 'closed file dialog')
     if (-not [PickerProbe]::Drain($main)) { throw 'Dashboard did not resume after the native dialog.' }
 }
-$docs=Join-Path $Scratch ('Test '+[char]0x96ea)
+$docs=Join-Path $Scratch ('Test '+$Locale+' '+[char]0x96ea)
 [void][IO.Directory]::CreateDirectory($docs)
 $record=Join-Path $docs ('Recording '+[char]0x96ea+'.csv')
 $out=Join-Path $docs ('Summary '+[char]0x96ea+'.txt')
@@ -194,13 +195,13 @@ function Probe-Scratch([string]$stage) {
 }
 # A common-file dialog can resolve shell-relative paths against the process
 # working directory. Keep that directory separate from the CSV/report canaries.
-$working = Join-Path $Scratch 'Dialog Working Directory'
+$working = Join-Path $Scratch ('Dialog Working Directory '+$Locale)
 [void][IO.Directory]::CreateDirectory($working)
 $p=$null
 $writtenHash=$null
 try {
     Probe-Scratch "before-open"
-    $p=Start-Process $Installed -WorkingDirectory $working -ArgumentList @('--language','en-US') -PassThru
+    $p=Start-Process $Installed -WorkingDirectory $working -ArgumentList @('--language',$Locale) -PassThru
     if (-not [PickerProbe]::IsNonElevated([uint32]$p.Id)) { throw 'Actual dashboard token is not verified non-elevated.' }
     $main=Await {
         foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
@@ -268,4 +269,4 @@ try {
 } finally {
     if ($null -ne $p -and -not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
 }
-Write-Output "FRAMEPRESET_RESTRICTED_NATIVE_DIALOG_PASS actual_process_token=yes native_open=yes native_save=yes occupied_unchanged=yes cancel=silent sources=unchanged sha256=$writtenHash"
+Write-Output "FRAMEPRESET_RESTRICTED_NATIVE_DIALOG_PASS locale=$Locale actual_process_token=yes native_open=yes native_save=yes occupied_unchanged=yes cancel=silent sources=unchanged sha256=$writtenHash"
