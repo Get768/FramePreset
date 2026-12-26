@@ -1,0 +1,25 @@
+name: Measure installed localized captions across dashboard layouts
+on:
+  push:
+    branches: [rust-installed-locale-text-fit-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-installed-locale-text-fit-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build exact reviewed installer and check native startup strings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '473b8912528367ffefe9cc8621e7f4ab64b11ac1') { throw 'Unexpected installer baseline' }
+          ./tools/windows/build-native-rust.ps1
+          python tools/windows/test-installed-locales.py

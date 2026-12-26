@@ -23,6 +23,7 @@ import tempfile
 import time
 
 u = c.WinDLL("user32", use_last_error=True)
+gdi = c.WinDLL("gdi32", use_last_error=True)
 enum = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 size_t = c.c_size_t
 specs = {
@@ -32,6 +33,10 @@ specs = {
     "GetClassNameW": ([w.HWND, w.LPWSTR, c.c_int], c.c_int),
     "GetDlgItem": ([w.HWND, c.c_int], w.HWND),
     "SendMessageTimeoutW": ([w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, c.POINTER(size_t)], w.LPARAM),
+    "GetDC": ([w.HWND], w.HDC),
+    "ReleaseDC": ([w.HWND, w.HDC], c.c_int),
+    "DrawTextW": ([w.HDC, w.LPWSTR, c.c_int, c.POINTER(w.RECT), w.UINT], c.c_int),
+    "GetSystemMetricsForDpi": ([c.c_int, w.UINT], c.c_int),
     "GetClientRect": ([w.HWND, c.POINTER(w.RECT)], w.BOOL),
     "GetWindowRect": ([w.HWND, c.POINTER(w.RECT)], w.BOOL),
     "ScreenToClient": ([w.HWND, c.POINTER(w.POINT)], w.BOOL),
@@ -42,6 +47,14 @@ specs = {
 for name, (params, result) in specs.items():
     fn = getattr(u, name)
     fn.argtypes, fn.restype = params, result
+
+
+gdi.SelectObject.argtypes = [w.HDC, w.HANDLE]
+gdi.SelectObject.restype = w.HANDLE
+gdi.DeleteObject.argtypes = [w.HANDLE]
+gdi.DeleteObject.restype = w.BOOL
+gdi.CreateFontW.argtypes = [c.c_int]*5 + [w.DWORD]*8 + [w.LPCWSTR]
+gdi.CreateFontW.restype = w.HANDLE
 
 
 def need(test, what):
@@ -74,7 +87,38 @@ def window_text(hwnd, pid):
     return buf.value
 
 
-def responsive(hwnd, button, selector, pid, title, caption):
+def measure(hwnd, pid, caption, dpi, owner_drawn=False):
+    dc = u.GetDC(hwnd)
+    need(dc, "Could not obtain a measurement device context")
+    font = None
+    own_font = None
+    previous = None
+    try:
+        if owner_drawn:
+            # Mirror the dashboard's owner-drawn overlay action (Segoe UI 14dp, weight 650).
+            own_font = gdi.CreateFontW(-((14*dpi+48)//96), 0, 0, 0, 650,
+                                       0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+            need(own_font, "Could not create the dashboard font")
+            font = own_font
+        else:
+            font = send(hwnd, pid, 0x0031)   # WM_GETFONT for the native selector.
+        if font:
+            previous = gdi.SelectObject(dc, font)
+            need(previous and previous != c.c_void_p(-1).value, "Could not select the control font")
+        rect = w.RECT(0, 0, 4096, 200)
+        buf = c.create_unicode_buffer(caption)
+        need(u.DrawTextW(dc, buf, -1, c.byref(rect), 0x0C20) > 0,
+             "Windows could not measure the control caption")
+        return rect.right - rect.left
+    finally:
+        if previous and previous != c.c_void_p(-1).value:
+            gdi.SelectObject(dc, previous)
+        if own_font:
+            gdi.DeleteObject(own_font)
+        u.ReleaseDC(hwnd, dc)
+
+
+def responsive(hwnd, button, selector, pid, title, caption, language, tag):
     dpi = u.GetDpiForWindow(hwnd)
     need(72 <= dpi <= 240, "Unexpected hosted dashboard DPI")
     origins = []
@@ -99,12 +143,20 @@ def responsive(hwnd, button, selector, pid, title, caption):
             positions.append((left.x, left.y, right.x, right.y))
         need(positions[1][3] < positions[0][1] and window_text(hwnd, pid) == title and
              window_text(button, pid) == caption, "Controls overlap or lost their localized captions")
+        button_room = positions[0][2] - positions[0][0] - (8*dpi+95)//96
+        selector_room = (positions[1][2] - positions[1][0] -
+                         u.GetSystemMetricsForDpi(2, dpi) - (8*dpi+95)//96)
+        button_fit = measure(button, pid, caption, dpi, owner_drawn=True) <= button_room
+        selector_fit = measure(selector, pid, language, dpi) <= selector_room
+        print(f"FRAMEPRESET_TEXT_FIT locale={tag} dp={client.right*96//dpi} "
+              f"button={int(button_fit)} selector={int(selector_fit)}", flush=True)
+        need(button_fit and selector_fit, f"{tag}: localized overlay or selector text needs more room")
         origins.append(positions[0][0])
     need(origins[1] > origins[0] and origins[2] == origins[0], "Sidebar did not restore the compact control position")
 
 
 def assert_locale(exe, cwd, idx, locale):
-    tag, _, title, start = locale
+    tag, language, title, start = locale
     with subprocess.Popen([exe, "--language", tag], cwd=cwd) as p:
         found = []
 
@@ -135,7 +187,7 @@ def assert_locale(exe, cwd, idx, locale):
                 buf = c.create_unicode_buffer(n+1)
                 need(send(selector, p.pid, 0x0148, item, c.addressof(buf)) == n and buf.value == language[1],
                      f"{tag}: native selector label {item} differs")
-            responsive(hwnd, button, selector, p.pid, title, start)
+            responsive(hwnd, button, selector, p.pid, title, start, language, tag)
             need(owns(hwnd, p.pid) and u.PostMessageW(hwnd, 0x0010, 0, 0), "Cannot close fixture window")
             need(p.wait(timeout=8) == 0, f"{tag}: installed application did not exit normally")
         finally:
@@ -167,7 +219,7 @@ def main():
                 uninstall, = target.glob("unins*.exe")
                 subprocess.run([uninstall, *common], check=True, timeout=90)
         need(not (target / "FramePreset.exe").exists(), "Installed executable remains")
-        print("FRAMEPRESET_INSTALLED_RESPONSIVE_LOCALES_PASS 10/10 transitions=3 caption_and_bounds=yes", flush=True)
+        print("FRAMEPRESET_INSTALLED_LOCALE_TEXT_PASS 10/10 measured_font=yes transitions=3", flush=True)
 
 
 if __name__ == "__main__":
