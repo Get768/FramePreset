@@ -171,9 +171,19 @@ Copy-Item (Join-Path $PSScriptRoot '../../examples/synthetic-frames.csv') -Desti
 $hash=(Get-FileHash -LiteralPath $record).Hash
 $sentinelHash=(Get-FileHash -LiteralPath $sentinel).Hash
 $sentinelTime=(Get-Item -LiteralPath $sentinel).LastWriteTimeUtc.Ticks
+function Probe-Scratch([string]$stage) {
+    $entries = @(Get-ChildItem -LiteralPath $docs -Force)
+    $known = @([IO.Path]::GetFileName($record),[IO.Path]::GetFileName($sentinel),[IO.Path]::GetFileName($out))
+    $unknown = @($entries | Where-Object { $_.Name -notin $known })
+    $metadata = @($unknown | Where-Object { $_.Name -ieq 'desktop.ini' }).Count
+    $directories = @($unknown | Where-Object { $_.PSIsContainer }).Count
+    $defaultName = @($unknown | Where-Object { $_.Name -ieq 'FramePreset summary.txt' }).Count
+    Write-Output "FRAMEPRESET_DIALOG_SCRATCH stage=$stage entries=$($entries.Count) unknown=$($unknown.Count) desktop_ini=$metadata directories=$directories default_report=$defaultName"
+}
 $p=$null
 $writtenHash=$null
 try {
+    Probe-Scratch "before-open"
     $p=Start-Process $Installed -WorkingDirectory $docs -ArgumentList @('--language','en-US') -PassThru
     if (-not [PickerProbe]::IsNonElevated([uint32]$p.Id)) { throw 'Actual dashboard token is not verified non-elevated.' }
     $main=Await {
@@ -185,10 +195,12 @@ try {
     $open=Dialog
     Write-Output "Opening synthetic CSV."
     Submit $open $record
+    Probe-Scratch "after-open"
     Click $main 116
     $cancel=Dialog
     Click $cancel 2
     [void](Await { -not [PickerProbe]::IsWindow($cancel) } 'save cancellation')
+    Probe-Scratch "after-cancel"
     if (@(Get-ChildItem -LiteralPath $docs -Force).Count -ne 2) { throw 'Cancellation created unexpected entries.' }
     Click $main 116
     $occupied=Dialog

@@ -227,12 +227,12 @@ def run(setup, root, wanted):
                 candidates = sorted(installed.glob("unins*.exe"))
                 need(len(candidates) == 1 and not candidates[0].is_symlink(), "Expected one owned uninstaller")
                 invoke(candidates[0], flags, "uninstall")
-        # Inno can return from its public uninstaller before the private
-        # temporary helper removes itself. Wait without touching its handles.
-        temp = home / "Temp"
-        until = time.monotonic() + 20
-        while (installed.exists() or any(temp.iterdir())) and time.monotonic() < until:
-            time.sleep(.1)
+            # Run this wait even when the fixture fails so transient Inno
+            # cleanup cannot replace the original diagnostic.
+            temp = home / "Temp"
+            until = time.monotonic() + 20
+            while (installed.exists() or any(temp.iterdir())) and time.monotonic() < until:
+                time.sleep(.1)
         need(not installed.exists(), "Application directory remains after uninstall")
         need(not registration(current) and not registration(machine), "Registration remains after uninstall")
         # The harness owns its private TEMP and cleans it on context exit.
