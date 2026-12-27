@@ -98,9 +98,28 @@ fn result_status(language:usize,count:usize,issues:usize,truncated:bool)->String
     status
 }
 
+// The list index is used to retrieve the selected GameCandidate. Treat a
+// failed insert or an unexpectedly sorted control as an incomplete list.
+fn append_ordered<T>(rows:impl IntoIterator<Item=T>,mut insert:impl FnMut(T)->isize)->bool{
+    rows.into_iter().enumerate().all(|(index,row)|insert(row)==index as isize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn list_append_rejects_allocation_errors_and_reordered_indexes(){
+        assert!(append_ordered(0..3,|row|row));
+        for failure in [-1,-2,0] {
+            let mut attempted=Vec::new();
+            assert!(!append_ordered(0..3,|row|{
+                attempted.push(row);
+                if row==1 {failure}else{row}
+            }));
+            assert_eq!(attempted,vec![0,1]);
+        }
+    }
+
     #[test]
     fn inventory_distinguishes_no_source_from_empty_or_invalid_scan() {
         assert!(matches!(scan(None,Vec::new),ScanOutcome::Problem(ScanProblem::NoSources)));
@@ -271,13 +290,13 @@ pub unsafe fn start(w:HWND,root:Option<PathBuf>,smoke:bool){
         KillTimer(w,TIMER);
         if smoke {fail(w);}else{
             with(|s|{s.steam.rows=None;s.steam.problem=Some(ScanProblem::Failed);});
-            if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){populate(list);}
+            if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){let _=populate(list);}
             super::layout_control(w);InvalidateRect(w,null(),0);
         }
         return;
     }
     with(|s|{s.steam.pending=Some(rx);s.steam.visible=true;s.steam.rows=None;s.steam.problem=None;s.steam.smoke=smoke;});
-    if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){populate(list);}
+    if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){let _=populate(list);}
     if smoke && SetTimer(w,DEADLINE,15000,null_mut())==0 {fail(w);return;}
     super::layout_control(w);InvalidateRect(w,null(),0);
 }
@@ -305,11 +324,11 @@ pub unsafe fn poll(w:HWND){
     }).flatten();
     if let Some((smoke,passed,list))=result{
         KillTimer(w,TIMER);
-        if let Some(h)=list{populate(h);}
+        let published=list.is_some_and(|h|populate(h));
         super::layout_control(w);InvalidateRect(w,null(),0);
         if smoke{
             KillTimer(w,DEADLINE);UpdateWindow(w);
-            if passed && list.is_some_and(|h|SendMessageW(h,0x018B,0,0)>0) {DestroyWindow(w);}else{fail(w);}
+            if passed && published && list.is_some_and(|h|SendMessageW(h,0x018B,0,0)>0) {DestroyWindow(w);}else{fail(w);}
         }
     }
 }
@@ -324,16 +343,22 @@ fn profile(verified:bool)->&'static str{
         tr(["Read-only listing","Только просмотр","Solo lectura","Somente leitura","Nur zur Ansicht","Lecture seule","仅供查看","読み取り専用","Salt okunur","Tylko do odczytu"])
     }
 }
-unsafe fn populate(h:HWND){
+unsafe fn populate(h:HWND)->bool{
     let rows=with(|s|s.steam.rows.as_ref().map(|report|report.games.iter()
         .map(|g|(g.title.clone(),g.app_id,matches!(g.profile,ProfileStatus::Verified{..}))).collect::<Vec<_>>())).flatten().unwrap_or_default();
     SendMessageW(h,0x000B,0,0); // WM_SETREDRAW
     SendMessageW(h,0x0184,0,0); // LB_RESETCONTENT
-    for (title,pid,verified) in rows{
+    let count=rows.len() as isize;
+    let published=append_ordered(rows,|(title,pid,verified)|{
         let item=utf16(&format!("{title}   ·   {pid}   ·   {}",profile(verified)));
-        SendMessageW(h,0x0180,0,item.as_ptr() as isize);
+        SendMessageW(h,0x0180,0,item.as_ptr() as isize)
+    }) && SendMessageW(h,0x018B,0,0)==count;
+    if !published{
+        SendMessageW(h,0x0184,0,0);
+        with(|s|{s.steam.rows=None;s.steam.problem=Some(ScanProblem::Failed);});
     }
     SendMessageW(h,0x000B,1,0);InvalidateRect(h,null(),1);
+    published
 }
 pub unsafe fn paint(w:HWND,dc:HDC){
     let l=logical(w);let d=dpi(w);let x=l.main.x+14;let y=l.main.y;let width=(l.main.w-28).max(10);
