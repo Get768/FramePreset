@@ -227,9 +227,10 @@ pub fn discover_steam(inputs: &[LauncherPath]) -> DiscoveryReport {
             });
         }
     }
-    report.games.sort_by(|a, b| {
-        (a.title.to_lowercase(), a.app_id, &a.local_path).cmp(&(b.title.to_lowercase(), b.app_id, &b.local_path))
-    });
+    // Normalize each title once, not twice per comparison. Keep the
+    // existing case-insensitive title, AppID, then displayed-path ordering.
+    report.games.sort_by_cached_key(|game|
+        (game.title.to_lowercase(), game.app_id, game.local_path.clone()));
     report
 }
 
@@ -904,6 +905,24 @@ mod tests {
             profile: SupportedProfile::HollowKnight,
             executable: hk.join("hollow_knight.exe")
         });
+    }
+
+    #[test]
+    fn title_app_id_and_path_order_are_independent_of_scan_order() {
+        let f = Fixture::new();
+        let lower_path = f.install("A library", 200, "Äther", "First", 4);
+        let higher_path = f.install("Z library", 200, "äTHER", "Second", 4);
+        let lower_id = f.install("Z library", 100, "ÄTHER", "Earlier ID", 4);
+        let first = f.install("Z library", 900, "Zoo", "Ascii First", 4);
+        let a = LauncherPath::SteamLibrary(f.path("A library"));
+        let z = LauncherPath::SteamLibrary(f.path("Z library"));
+        for order in [[&a, &z], [&z, &a]] {
+            let inputs = order.map(|root| (*root).clone());
+            let found = discover_steam(&inputs);
+            assert!(found.issues.is_empty() && !found.truncated);
+            let visible: Vec<_> = found.games.iter().map(|g| &g.local_path).collect();
+            assert_eq!(visible, [&first, &lower_id, &lower_path, &higher_path]);
+        }
     }
 
     #[test]

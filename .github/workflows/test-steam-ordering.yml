@@ -1,0 +1,20 @@
+name: Verify deterministic Steam discovery ordering
+on:
+  push:
+    branches: [rust-steam-ordering-wip]
+permissions:
+  contents: read
+jobs:
+  discover:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-steam-ordering-wip'
+    strategy:
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: cargo test --locked --offline steam_discovery::tests
