@@ -207,9 +207,15 @@ def main():
             close = k.CloseHandle
             close.argtypes, close.restype = [w.HANDLE], w.BOOL
             lock = prefs / "preferences.lock"
-            token = create(str(lock), 0x80, 0, None, 3, 0x00200000, None)
+            token = create(str(lock), 0x80000000, 0, None, 3, 0x00200000, None)
             need(token not in (None, c.c_void_p(-1).value), "Could not hold the fixture's exclusive lock")
             try:
+                contender = create(str(lock), 0x80000000, 0, None, 3, 0x00200000, None)
+                error = c.get_last_error()
+                if contender not in (None, c.c_void_p(-1).value):
+                    close(contender)
+                    raise RuntimeError("Independent control unexpectedly acquired the lock")
+                need(error == 32, f"Expected a sharing violation, got {error}")
                 assert_locale(exe, cwd, 0, EXPECTED[0], one_arrow=True)
                 need((file.stat().st_mtime_ns, file.read_bytes()) == before,
                      "Contention changed the previously saved language")

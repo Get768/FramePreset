@@ -175,7 +175,8 @@ impl Store{
         let _guard=directory(&self.dir,true)?;
         // Co-operating FramePreset instances share this exclusive lock. It is
         // a fixed private file and OS releases the handle even after a crash.
-        let (_lock,info)=File::open(&self.dir.join(LOCK),FILE_READ_ATTRIBUTES,0,OPEN_ALWAYS,false)?;
+        // Metadata-only access does not participate in Win32 share-mode checks.
+        let (_lock,info)=File::open(&self.dir.join(LOCK),GENERIC_READ,0,OPEN_ALWAYS,false)?;
         if info.size_hi!=0||info.size_lo!=0{return Err(locale_file());}
         match file_bytes(&self.dir){
             Ok(old)=>{

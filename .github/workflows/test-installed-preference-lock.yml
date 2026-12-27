@@ -20,7 +20,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '4d8407757fbb586e4926ecaebdc12fd4c04a5866') { throw 'Unexpected installer baseline' }
-          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-installed-preference-lock.yml,tools/windows/test-keyboard-language.py') { throw 'Unexpected keyboard-check diff' }
+          if ((git rev-parse HEAD^).Trim() -ne '511d338d7242bb84ea6e21abe8f087efd3a694fd') { throw 'Unexpected installer baseline' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-installed-preference-lock.yml,src/native/preferences.rs,tools/windows/test-keyboard-language.py') { throw 'Unexpected keyboard-check diff' }
           ./tools/windows/build-native-rust.ps1
           python tools/windows/test-keyboard-language.py
