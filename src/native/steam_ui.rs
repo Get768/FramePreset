@@ -264,10 +264,16 @@ pub unsafe fn command(w:HWND,id:u16){
         GAME_EXE if visible()=>{
             let outcome=match super::csv_file::pick_game(w,label(GAME_EXE)) {
                 Ok(None)=>return,
-                Ok(Some(path))=>crate::steam_discovery::standalone_unity_monitor_hint(std::path::Path::new(&path)),
-                Err(_)=>false,
+                Ok(Some(path))=>{
+                    let selected=std::path::Path::new(&path);
+                    let unity=crate::steam_discovery::standalone_unity_monitor_hint(selected);
+                    let godot=crate::steam_discovery::standalone_godot_monitor_hint(selected);
+                    (unity,godot)
+                }
+                Err(_)=>(false,false),
             };
-            let status=if outcome {
+            let status=match outcome {
+                (true,false)=>{
                 tr(["Standalone Unity game. Monitoring only; no settings can be changed.",
                     "Игра Unity. Только наблюдение: настройки не меняются.",
                     "Juego Unity independiente. Solo supervisión; no se cambian ajustes.",
@@ -278,17 +284,27 @@ pub unsafe fn command(w:HWND,id:u16){
                     "単体の Unity ゲームです。監視のみで設定は変更しません。",
                     "Bağımsız Unity oyunu. Yalnızca izleme; ayarlar değişmez.",
                     "Samodzielna gra Unity. Tylko monitorowanie; bez zmian ustawień."])
-            } else {
-                tr(["This file was not recognized as a standalone Unity game.",
-                    "Не удалось распознать отдельную игру Unity.",
-                    "No se reconoció un juego Unity independiente.",
-                    "O arquivo não foi reconhecido como jogo Unity independente.",
-                    "Keine eigenständige Unity-Installation erkannt.",
-                    "Aucun jeu Unity autonome n’a été reconnu.",
-                    "未识别为独立 Unity 游戏。",
-                    "単体の Unity ゲームとして認識されませんでした。",
-                    "Bağımsız bir Unity oyunu tanınmadı.",
-                    "Nie rozpoznano samodzielnej gry Unity."])
+                }
+                (false,true)=>tr(["Standalone Godot export detected. No game settings are changed.",
+                    "Обнаружена сборка Godot. Настройки игры не меняются.",
+                    "Exportación independiente de Godot detectada. No se cambian ajustes.",
+                    "Exportação independente do Godot detectada. Nenhuma configuração será alterada.",
+                    "Eigenständiger Godot-Export erkannt. Spieleinstellungen bleiben unverändert.",
+                    "Export Godot autonome détecté. Aucun réglage du jeu n’est modifié.",
+                    "已检测到独立 Godot 导出。不会修改游戏设置。",
+                    "単体の Godot エクスポートを検出しました。ゲーム設定は変更しません。",
+                    "Bağımsız Godot dışa aktarımı algılandı. Oyun ayarları değiştirilmez.",
+                    "Wykryto samodzielny eksport Godot. Ustawienia gry pozostają bez zmian."]),
+                _=>tr(["This file did not match a supported standalone Unity or Godot layout.",
+                    "Файл не соответствует поддерживаемой сборке Unity или Godot.",
+                    "El archivo no coincide con un formato independiente admitido de Unity o Godot.",
+                    "O arquivo não corresponde a um formato independente compatível do Unity ou Godot.",
+                    "Die Datei entspricht keinem unterstützten Unity- oder Godot-Export.",
+                    "Le fichier ne correspond pas à un export Unity ou Godot compatible.",
+                    "此文件与受支持的独立 Unity 或 Godot 布局不匹配。",
+                    "対応する単体の Unity または Godot の構成と一致しませんでした。",
+                    "Dosya, desteklenen bağımsız Unity veya Godot düzeniyle eşleşmedi.",
+                    "Plik nie pasuje do obsługiwanego układu Unity ani Godot."]),
             };
             MessageBoxW(w,utf16(status).as_ptr(),utf16(label(GAME_EXE)).as_ptr(),0x40);
         }

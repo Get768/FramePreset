@@ -185,14 +185,20 @@ function Find-Result([string]$expected = '') {
 $game=Join-Path $docs 'Игра 雪.exe'
 $player=Join-Path $docs 'UnityPlayer.dll'
 $wrong=Join-Path $docs 'Другой EXE.exe'
+$godot=Join-Path $docs 'Годот 東京.exe'
+$pck=Join-Path $docs 'Годот 東京.pck'
 $data=Join-Path $docs 'Игра 雪_Data'
 [void][IO.Directory]::CreateDirectory($data)
 $boot=Join-Path $data 'boot.config'
 Write-Header $game $false
 Write-Header $wrong $false
+Write-Header $godot $false
+$payload=[byte[]]::new(100)
+[Array]::Copy([byte[]](71,68,80,67,2,0,0,0,4,0,0,0),$payload,12)
+[IO.File]::WriteAllBytes($pck,$payload)
 Write-Header $player $true
 [IO.File]::WriteAllText($boot,'gc-max-time-slice=3')
-$hashes=@(@($game,$wrong,$player,$boot) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+$hashes=@(@($game,$wrong,$player,$boot,$godot,$pck) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
 $original=[string]$env:LOCALAPPDATA
 $p=$null
 try {
@@ -213,7 +219,8 @@ try {
     if (Find-Result) { throw 'Cancel produced a result incorrectly.' }
     foreach ($case in @(
         @{path=$game;text='Standalone Unity game. Monitoring only; no settings can be changed.'},
-        @{path=$wrong;text='This file was not recognized as a standalone Unity game.'}
+        @{path=$godot;text='Standalone Godot export detected. No game settings are changed.'},
+        @{path=$wrong;text='This file did not match a supported standalone Unity or Godot layout.'}
     )) {
         Click $main 126
         $open=Dialog
@@ -232,8 +239,8 @@ try {
         if (OwnedButton $result 1) { Click $result 1 } else { Click $result 2 }
         [void](Await { -not [PickerProbe]::IsWindow($result) } 'dismissed classification')
     }
-    $after=@(@($game,$wrong,$player,$boot) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
-    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 4) {
+    $after=@(@($game,$wrong,$player,$boot,$godot,$pck) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 6) {
         throw 'Selected files or directory changed.'
     }
     if (-not [PickerProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) -or -not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'App did not close normally.' }
@@ -249,4 +256,4 @@ try {
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Write-Output 'FRAMEPRESET_RESEALED_INSTALLED_GAME_PICKER_PASS uninstall=yes result=monitor_only mismatched=refused cancel=silent inputs=unchanged'
+Write-Output 'FRAMEPRESET_GODOT_INSTALLED_PICKER_PASS uninstall=yes unity=hint godot=hint mismatched=refused cancel=silent inputs=unchanged'
