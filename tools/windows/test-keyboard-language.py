@@ -196,6 +196,33 @@ def main():
             assert_locale(exe, cwd, 1, EXPECTED[1], explicit=False)
             need((file.stat().st_mtime_ns, file.read_bytes()) == saved,
                  "Read-only startup or temporary explicit override changed preference")
+            # Keep the existing known-good Polish preference while one writer owns the lock.
+            polish = b"FRAMEPRESET-RUST-PREFS 1\nlanguage=pl\n"
+            file.write_bytes(polish)
+            before = (file.stat().st_mtime_ns, file.read_bytes())
+            k = c.WinDLL("kernel32", use_last_error=True)
+            create = k.CreateFileW
+            create.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+            create.restype = w.HANDLE
+            close = k.CloseHandle
+            close.argtypes, close.restype = [w.HANDLE], w.BOOL
+            lock = prefs / "preferences.lock"
+            token = create(str(lock), 0x80, 0, None, 3, 0x00200000, None)
+            need(token not in (None, c.c_void_p(-1).value), "Could not hold the fixture's exclusive lock")
+            try:
+                assert_locale(exe, cwd, 0, EXPECTED[0], one_arrow=True)
+                need((file.stat().st_mtime_ns, file.read_bytes()) == before,
+                     "Contention changed the previously saved language")
+                need({p.name for p in prefs.iterdir()} == {"preferences-v1.txt", "preferences.lock"},
+                     "Contention left a staging file")
+            finally:
+                need(close(token), "Could not release the fixture lock")
+            assert_locale(exe, cwd, 9, EXPECTED[9], explicit=False)
+            assert_locale(exe, cwd, 0, EXPECTED[0], one_arrow=True)
+            need(file.read_bytes() == expected_prefs, "Language did not save after lock release")
+            assert_locale(exe, cwd, 1, EXPECTED[1], explicit=False)
+            print("FRAMEPRESET_INSTALLED_PREF_LOCK_PASS session_change=yes original_preserved=yes "
+                  "post_release_saved=yes cold_restart=yes", flush=True)
             need(not list(cwd.iterdir()), "Dashboard wrote unexpected working-directory contents")
         finally:
             if target.is_dir():
