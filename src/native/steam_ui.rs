@@ -108,6 +108,28 @@ fn append_ordered<T>(rows:impl IntoIterator<Item=T>,mut insert:impl FnMut(T)->is
 mod tests {
     use super::*;
     #[test]
+    fn unsorted_native_list_preserves_all_700_unicode_rows() {
+        unsafe{
+            let parent=CreateWindowExW(0,utf16("STATIC").as_ptr(),utf16("").as_ptr(),0x8000_0000,
+                0,0,320,200,null_mut(),null_mut(),null_mut(),null_mut());
+            assert!(!parent.is_null(),"fixture parent HWND not created");
+            let h=CreateWindowExW(0x0200,utf16("LISTBOX").as_ptr(),utf16("").as_ptr(),0x4021_0101,
+                0,0,300,180,parent,LIST as usize as Handle,null_mut(),null_mut());
+            if h.is_null(){DestroyWindow(parent);panic!("fixture listbox HWND not created");}
+            let labels:Vec<_>=(0..700).map(|row|utf16(&format!("Игра 游戏 {row:03}"))).collect();
+            let ordered=append_ordered(&labels,|label|SendMessageW(h,0x0180,0,label.as_ptr() as isize));
+            let exact=ordered&&SendMessageW(h,0x018B,0,0)==700&&labels.iter().enumerate().all(|(index,expected)|{
+                let len=SendMessageW(h,0x018A,index,0);
+                if len<0||len as usize+1!=expected.len(){return false;}
+                let mut actual=vec![0u16;expected.len()];
+                SendMessageW(h,0x0189,index,actual.as_mut_ptr() as isize)==len && actual==*expected
+            });
+            DestroyWindow(parent);
+            assert!(exact,"native list rows or text diverged from game candidate order");
+        }
+    }
+
+    #[test]
     fn list_append_rejects_allocation_errors_and_reordered_indexes(){
         assert!(append_ordered(0..3,|row|row));
         for failure in [-1,-2,0] {
