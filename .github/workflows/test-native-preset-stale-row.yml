@@ -1,0 +1,24 @@
+name: Verify installed preset preview clears obsolete rows
+on:
+  push:
+    branches: [rust-native-preset-stale-row-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-native-preset-stale-row-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '82901ad84410605281b2c08ef80dc9818886a5fc') { throw 'Unexpected installer baseline' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-native-preset-stale-row.yml,src/native/preset_ui.rs') { throw 'Unexpected test scope' }
+          ./tools/windows/build-native-rust.ps1
+          python tools/windows/test-keyboard-language.py

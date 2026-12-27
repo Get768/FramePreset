@@ -133,7 +133,9 @@ pub unsafe fn command(w:HWND,id:u16){
                 with(|s|if s.preset.job.is_none(){
                     s.preset.selected=selected;s.preset.rows=None;s.preset.paint_count=0;
                 });
-                InvalidateRect(w,null(),0);
+                // The data model cleared the rows; hide and erase the child
+                // edit controls too, rather than only repainting the parent.
+                super::layout_control(w);InvalidateRect(w,null(),0);
             }
         }
         RUN=>start(w),
@@ -253,6 +255,17 @@ pub unsafe fn finish_smoke(w:HWND){
         a==4 && b==1 && String::from_utf16_lossy(&v[..4])=="+003" && p[0]==u16::from(b'1')
             && GetWindowLongPtrW(before,-16)&0x800!=0 && GetWindowLongPtrW(after,-16)&0x800!=0
     });
-    if !passed||!text_ok{with(|s|s.error=Some("The native synthetic preset preview did not paint its exact rows.".into()));}
+    let stale_cleared=with(|s|s.preset.controls).flatten().is_some_and(|controls| {
+        if SendMessageW(controls.choice,0x014E,0,0)!=0 {return false;}
+        command(w,CHOICE);
+        with(|s|s.preset.selected==0 && s.preset.rows.is_none()).unwrap_or(false)
+            && controls.before.into_iter().chain(controls.after).all(|cell| {
+                let mut value=[0u16;16];
+                IsWindowVisible(cell)==0 && GetWindowTextW(cell,value.as_mut_ptr(),value.len() as i32)==0
+            })
+    });
+    if !passed||!text_ok||!stale_cleared{
+        with(|s|s.error=Some("The native preset preview did not paint or clear the expected rows.".into()));
+    }
     DestroyWindow(w);
 }
