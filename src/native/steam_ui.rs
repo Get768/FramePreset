@@ -19,9 +19,36 @@ const EXPECTED_FIXTURE:u32=989_898_901;
 pub struct Pane {
     controls: Option<Controls>,
     visible:bool,
-    pending:Option<Receiver<DiscoveryReport>>,
+    pending:Option<Receiver<ScanOutcome>>,
+    problem:Option<ScanProblem>,
     rows:Option<DiscoveryReport>,
     smoke:bool,
+}
+
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+enum ScanProblem { NoSources, Failed }
+
+enum ScanOutcome { Inventory(DiscoveryReport), Problem(ScanProblem) }
+
+fn scan(root:Option<PathBuf>, default_inputs:impl FnOnce()->Vec<LauncherPath>)->ScanOutcome{
+    let inputs=match root {Some(p)=>vec![LauncherPath::SteamLibrary(p)],None=>default_inputs()};
+    if inputs.is_empty(){return ScanOutcome::Problem(ScanProblem::NoSources);}
+    ScanOutcome::Inventory(discover_steam(&inputs))
+}
+
+fn problem_label(problem:ScanProblem)->[&'static str;10]{
+    match problem{
+        ScanProblem::NoSources=>["Steam not found. Choose a library folder.","Steam не найден. Выберите папку библиотеки.",
+            "No se encontró Steam. Elige una biblioteca.","Steam não encontrado. Escolha uma biblioteca.",
+            "Steam nicht gefunden. Bibliothek auswählen.","Steam introuvable. Choisissez une bibliothèque.",
+            "未找到 Steam。请选择游戏库文件夹。","Steam が見つかりません。ライブラリを選択してください。",
+            "Steam bulunamadı. Bir kitaplık seçin.","Nie znaleziono Steam. Wybierz bibliotekę."],
+        ScanProblem::Failed=>["Steam scan did not finish. Try again.","Сканирование Steam не завершилось. Повторите попытку.",
+            "El análisis de Steam no terminó. Inténtalo otra vez.","A busca no Steam não terminou. Tente novamente.",
+            "Steam-Suche nicht abgeschlossen. Erneut versuchen.","Analyse Steam inachevée. Réessayez.",
+            "Steam 扫描未完成。请重试。","Steam の検索が完了しませんでした。再試行してください。",
+            "Steam taraması tamamlanmadı. Tekrar deneyin.","Skanowanie Steam się nie zakończyło. Spróbuj ponownie."],
+    }
 }
 
 #[derive(Clone,Copy)]
@@ -74,6 +101,17 @@ fn result_status(language:usize,count:usize,issues:usize,truncated:bool)->String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inventory_distinguishes_no_source_from_empty_or_invalid_scan() {
+        assert!(matches!(scan(None,Vec::new),ScanOutcome::Problem(ScanProblem::NoSources)));
+        let selected=scan(Some(PathBuf::from("non-absolute-fixture")),||panic!("explicit choice must not scan Steam hints"));
+        assert!(matches!(selected,ScanOutcome::Inventory(report) if report.games.is_empty() && report.issues.len()==1));
+        for locale in 0..10{
+            assert!(!problem_label(ScanProblem::NoSources)[locale].is_empty());
+            assert_ne!(problem_label(ScanProblem::NoSources)[locale],problem_label(ScanProblem::Failed)[locale]);
+        }
+    }
+
     #[test]
     fn inventory_labels_partial_results_without_claiming_scan_errors() {
         for (locale,label) in PARTIAL.iter().enumerate(){
@@ -226,27 +264,43 @@ pub unsafe fn command(w:HWND,id:u16){
 pub unsafe fn start(w:HWND,root:Option<PathBuf>,smoke:bool){
     if with(|s|s.steam.pending.is_some()).unwrap_or_default(){return;}
     let (tx,rx)=mpsc::channel();
-    if thread::Builder::new().name("framepreset-steam-inventory".into()).spawn(move||{
-        let inputs=match root {Some(p)=>vec![LauncherPath::SteamLibrary(p)],None=>windows_steam_client_hints()};
-        let result=discover_steam(&inputs);
-        let _=tx.send(result);
-    }).is_err() || SetTimer(w,TIMER,80,null_mut())==0 {
-        if smoke {fail(w);}else{with(|s|s.steam.rows=Some(DiscoveryReport::default()));InvalidateRect(w,null(),0);}
+    if SetTimer(w,TIMER,80,null_mut())==0 || thread::Builder::new()
+        .name("framepreset-steam-inventory".into()).spawn(move||{
+            let _=tx.send(scan(root,windows_steam_client_hints));
+        }).is_err() {
+        KillTimer(w,TIMER);
+        if smoke {fail(w);}else{
+            with(|s|{s.steam.rows=None;s.steam.problem=Some(ScanProblem::Failed);});
+            if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){populate(list);}
+            super::layout_control(w);InvalidateRect(w,null(),0);
+        }
         return;
     }
-    with(|s|{s.steam.pending=Some(rx);s.steam.visible=true;s.steam.rows=None;s.steam.smoke=smoke;});
+    with(|s|{s.steam.pending=Some(rx);s.steam.visible=true;s.steam.rows=None;s.steam.problem=None;s.steam.smoke=smoke;});
     if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){populate(list);}
     if smoke && SetTimer(w,DEADLINE,15000,null_mut())==0 {fail(w);return;}
     super::layout_control(w);InvalidateRect(w,null(),0);
 }
 pub unsafe fn poll(w:HWND){
     let result=with(|s|{
-        let report=match s.steam.pending.as_ref()?.try_recv(){
-            Ok(r)=>r,Err(TryRecvError::Empty)=>return None,Err(TryRecvError::Disconnected)=>DiscoveryReport::default(),
+        let outcome=match s.steam.pending.as_ref()?.try_recv(){
+            Ok(r)=>r,Err(TryRecvError::Empty)=>return None,
+            Err(TryRecvError::Disconnected)=>ScanOutcome::Problem(ScanProblem::Failed),
         };
         s.steam.pending=None;
-        let passed=report.games.iter().any(|g|g.app_id==EXPECTED_FIXTURE);
-        s.steam.rows=Some(report);
+        let passed=match outcome{
+            ScanOutcome::Inventory(report)=>{
+                let passed=report.games.iter().any(|g|g.app_id==EXPECTED_FIXTURE);
+                s.steam.rows=Some(report);
+                s.steam.problem=None;
+                passed
+            }
+            ScanOutcome::Problem(problem)=>{
+                s.steam.rows=None;
+                s.steam.problem=Some(problem);
+                false
+            }
+        };
         Some((s.steam.smoke,passed,s.steam.controls.map(|c|c.list)))
     }).flatten();
     if let Some((smoke,passed,list))=result{
@@ -285,13 +339,16 @@ pub unsafe fn paint(w:HWND,dc:HDC){
     let l=logical(w);let d=dpi(w);let x=l.main.x+14;let y=l.main.y;let width=(l.main.w-28).max(10);
     text(dc,Rect::new(x,y+3,width,34),d,tr(["Steam library","Библиотека Steam","Biblioteca de Steam","Biblioteca Steam","Steam-Bibliothek","Bibliothèque Steam","Steam 游戏库","Steam ライブラリ","Steam kitaplığı","Biblioteka Steam"]),26,true,p::TEXT,false);
     text(dc,Rect::new(x,y+44,width,24),d,tr(["Read-only inventory. No games or settings are changed.","Только просмотр. Игры и настройки не меняются.","Inventario de solo lectura. No se modifican juegos ni ajustes.","Inventário somente leitura. Jogos e configurações não mudam.","Nur zur Ansicht. Spiele und Einstellungen bleiben unverändert.","Inventaire en lecture seule. Aucun jeu ni réglage modifié.","只读清单，不修改游戏或设置。","読み取り専用です。ゲームや設定は変更しません。","Salt okunur liste. Oyunlar ve ayarlar değiştirilmez.","Tylko do odczytu. Gry ani ustawienia nie są zmieniane."]),12,false,p::MUTED,false);
-    let (pending,data,list)=with(|s|(
+    let (pending,data,problem,list)=with(|s|(
         s.steam.pending.is_some(),
         s.steam.rows.as_ref().map(|r|(r.games.len(),r.issues.len(),r.truncated)),
+        s.steam.problem,
         s.steam.controls.map(|c|c.list)
-    )).unwrap_or((false,None,None));
+    )).unwrap_or((false,None,None,None));
     let status=if pending{
         tr(["Reading Steam metadata…","Чтение данных Steam…","Leyendo datos de Steam…","Lendo dados do Steam…","Steam-Daten werden gelesen…","Lecture des données Steam…","正在读取 Steam 数据…","Steam データを確認中…","Steam verileri okunuyor…","Odczytywanie danych Steam…"]).to_owned()
+    }else if let Some(problem)=problem{
+        tr(problem_label(problem)).to_owned()
     }else if let Some((count,issues,truncated))=data{
         result_status(with(|s|s.language).unwrap_or_default(),count,issues,truncated)
     }else{

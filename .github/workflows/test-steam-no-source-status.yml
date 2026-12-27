@@ -1,0 +1,18 @@
+name: Verify Steam inventory reports missing sources and scan failure distinctly
+on:
+  push:
+    branches: [rust-steam-no-source-status-wip]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-steam-no-source-status-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: cargo test --locked --offline native::steam_ui::tests
+      - run: cargo test --locked --offline steam_discovery::tests
