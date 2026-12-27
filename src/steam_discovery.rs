@@ -422,6 +422,26 @@ pub fn standalone_unity_monitor_hint(exe: &Path) -> bool {
         && checked(&boot, Node::File).is_ok_and(|m| (1..=64 * 1024).contains(&m.len()))
 }
 
+/// Read-only hint for an explicitly selected Windows executable with a separate,
+/// same-name Godot pack. Reads only the leading format identifiers; never
+/// reads the directory or assets, opens embedded packs, or grants write access.
+/// See https://docs.godotengine.org/en/stable/tutorials/ui/creating_applications.html
+/// and https://github.com/godotengine/godot/blob/master/core/io/file_access_pack.cpp.
+pub fn standalone_godot_monitor_hint(exe: &Path) -> bool {
+    let Some(name) = exe.file_name().and_then(OsStr::to_str) else { return false };
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    let Some(root) = exe.parent().filter(|p| is_selected_root(p)) else { return false };
+    if !ext.eq_ignore_ascii_case("exe") || !leaf(stem) ||
+        read_windows_image_header(exe, true, false).is_err() { return false; }
+    let Ok(mut pack) = open_checked_file(&root.join(format!("{stem}.pck"))) else { return false };
+    if !single_link(&pack).unwrap_or(false) || !pack.metadata().is_ok_and(|m| m.len() >= 88) { return false; }
+    let mut prefix = [0u8; 12];
+    if pack.read_exact(&mut prefix).is_err() || &prefix[..4] != b"GDPC" { return false; }
+    let format = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
+    let major = u32::from_le_bytes(prefix[8..12].try_into().unwrap());
+    matches!((format,major), (1,3) | (2..=3,4))
+}
+
 #[cfg(test)]
 mod standalone_unity_tests {
     use super::*;
@@ -435,6 +455,41 @@ mod standalone_unity_tests {
         pe[88..90].copy_from_slice(&0x020bu16.to_le_bytes());
         pe
     }
+    #[test]
+    fn exact_selected_godot_companion_header_is_read_only() {
+        let root = std::env::temp_dir().join(format!(
+            "FramePreset Godot 遊戲 {}", std::process::id()));
+        fs::create_dir(&root).expect("unique test directory");
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let exe = root.join("独立 Game.exe");
+        let pck = root.join("独立 Game.pck");
+        fs::write(&exe, header(false, 0x8664)).unwrap();
+        assert!(!standalone_godot_monitor_hint(&exe));
+        let mut bytes=[0u8;100];
+        bytes[..4].copy_from_slice(b"GDPC");
+        for (format,major,expected) in [(1u32,3u32,true),(2,4,true),(3,4,true),(1,4,false),(3,3,false),(99,4,false)] {
+            bytes[4..8].copy_from_slice(&format.to_le_bytes());
+            bytes[8..12].copy_from_slice(&major.to_le_bytes());
+            fs::write(&pck,bytes).unwrap();
+            let modified=fs::metadata(&pck).unwrap().modified().unwrap();
+            assert_eq!(standalone_godot_monitor_hint(&exe),expected);
+            assert_eq!(fs::read(&pck).unwrap(),bytes);
+            assert_eq!(fs::metadata(&pck).unwrap().modified().unwrap(),modified);
+        }
+        bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+        fs::write(&pck,&bytes[..12]).unwrap();
+        assert!(!standalone_godot_monitor_hint(&exe));
+        fs::write(&pck,bytes).unwrap();
+        let other=root.join("other.exe");
+        fs::write(&other,header(false,0x8664)).unwrap();
+        assert!(!standalone_godot_monitor_hint(&other));
+        fs::write(&exe,header(true,0x8664)).unwrap();
+        assert!(!standalone_godot_monitor_hint(&exe));
+    }
+
     #[test]
     fn exact_selected_unity_triplet_is_read_only() {
         let root = std::env::temp_dir().join(format!(
