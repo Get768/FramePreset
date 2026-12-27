@@ -56,6 +56,37 @@ fn tr(row:[&'static str;10])->&'static str {
     row.get(n).copied().unwrap_or(row[0])
 }
 
+const GAMES:[&str;10]=["Games","Игры","Juegos","Jogos","Spiele","Jeux","游戏","ゲーム","Oyunlar","Gry"];
+const ISSUES:[&str;10]=["Issues","Проблемы","Incidencias","Problemas","Probleme","Problèmes","问题","問題","Sorunlar","Problemy"];
+const PARTIAL:[&str;10]=["Partial results","Неполный список","Resultados parciales","Resultados parciais",
+    "Teilergebnisse","Résultats partiels","结果不完整","一部の結果のみ","Kısmi sonuçlar","Częściowe wyniki"];
+
+fn result_status(language:usize,count:usize,issues:usize,truncated:bool)->String{
+    let code=if language<GAMES.len(){language}else{0};
+    let mut status=format!("{}: {count}  ·  {}: {issues}",GAMES[code],ISSUES[code]);
+    if truncated {
+        status.push_str("  ·  ");
+        status.push_str(PARTIAL[code]);
+    }
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inventory_labels_partial_results_without_claiming_scan_errors() {
+        for (locale,label) in PARTIAL.iter().enumerate(){
+            let full=result_status(locale,700,0,false);
+            let partial=result_status(locale,700,0,true);
+            assert!(full.contains("700") && full.ends_with(": 0"));
+            assert_eq!(partial,format!("{full}  ·  {label}"));
+        }
+        assert_eq!(result_status(999,0,3,true),"Games: 0  ·  Issues: 3  ·  Partial results");
+        assert_eq!(result_status(1,0,0,true),"Игры: 0  ·  Проблемы: 0  ·  Неполный список");
+    }
+}
+
 pub fn label(id:u16)->&'static str{
     match id {
         NAV=>"Steam",
@@ -262,10 +293,7 @@ pub unsafe fn paint(w:HWND,dc:HDC){
     let status=if pending{
         tr(["Reading Steam metadata…","Чтение данных Steam…","Leyendo datos de Steam…","Lendo dados do Steam…","Steam-Daten werden gelesen…","Lecture des données Steam…","正在读取 Steam 数据…","Steam データを確認中…","Steam verileri okunuyor…","Odczytywanie danych Steam…"]).to_owned()
     }else if let Some((count,issues,truncated))=data{
-        format!("{}: {count}  ·  {}: {issues}{}",
-            tr(["Games","Игры","Juegos","Jogos","Spiele","Jeux","游戏","ゲーム","Oyunlar","Gry"]),
-            tr(["Issues","Проблемы","Incidencias","Problemas","Probleme","Problèmes","问题","問題","Sorunlar","Problemy"]),
-            if truncated{"  ·  …"}else{""})
+        result_status(with(|s|s.language).unwrap_or_default(),count,issues,truncated)
     }else{
         tr(["Scan detected Steam or choose one library folder.","Найдите Steam или выберите папку библиотеки.","Busca Steam o elige una carpeta de biblioteca.","Busque Steam ou escolha uma pasta da biblioteca.","Erkanntes Steam prüfen oder Bibliothek wählen.","Analysez Steam ou choisissez une bibliothèque.","扫描 Steam，或选择一个库文件夹。","Steam を調べるか、ライブラリフォルダーを選択してください。","Steam’i tarayın veya bir kitaplık klasörü seçin.","Skanuj Steam albo wybierz folder biblioteki."]).to_owned()
     };

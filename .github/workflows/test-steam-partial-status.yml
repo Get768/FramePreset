@@ -1,0 +1,18 @@
+name: Verify the native inventory identifies partial scan results
+on:
+  push:
+    branches: [rust-steam-partial-status-wip]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-steam-partial-status-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: cargo test --locked --offline inventory_labels_partial_results_without_claiming_scan_errors
+      - run: cargo test --locked --offline steam_discovery::tests
