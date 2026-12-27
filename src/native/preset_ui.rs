@@ -22,6 +22,7 @@ pub struct Pane {
     candidate:Option<GameCandidate>,
     job:Option<Receiver<Result<Vec<Change>,PreviewError>>>,
     rows:Option<Result<Vec<Change>,PreviewError>>,
+    accept_job:bool,
     selected:usize,
     paint_count:usize,
     smoke:bool,
@@ -109,6 +110,7 @@ pub unsafe fn open_selected(w:HWND,game:GameCandidate){
     with(|s|{
         s.preset.visible=true;
         s.preset.candidate=Some(game);
+        s.preset.accept_job=false;
         s.preset.rows=None;
         s.preset.paint_count=0;
     });
@@ -121,6 +123,7 @@ pub unsafe fn command(w:HWND,id:u16){
             with(|s|{
                 s.preset.visible=false;
                 s.preset.candidate=None;
+                s.preset.accept_job=false;
                 s.preset.rows=None;
             });
             super::steam_ui::set_visible(true);
@@ -155,7 +158,7 @@ unsafe fn start(w:HWND){
     }).is_err()||SetTimer(w,TIMER,80,null_mut())==0 {
         with(|s|s.preset.rows=Some(Err(PreviewError::ConfigUnavailable)));
     }else{
-        with(|s|{s.preset.job=Some(receiver);s.preset.rows=None;});
+        with(|s|{s.preset.job=Some(receiver);s.preset.rows=None;s.preset.accept_job=true;});
     }
     super::layout_control(w);InvalidateRect(w,null(),0);
 }
@@ -167,7 +170,8 @@ pub unsafe fn poll(w:HWND){
             Err(TryRecvError::Empty)=>return None,
         };
         s.preset.job=None;
-        if s.preset.visible{s.preset.rows=Some(outcome);}
+        if s.preset.visible&&s.preset.accept_job{s.preset.rows=Some(outcome);}
+        s.preset.accept_job=false;
         Some(())
     }).flatten().is_some();
     if done {KillTimer(w,TIMER);super::layout_control(w);InvalidateRect(w,null(),0);}
@@ -264,7 +268,17 @@ pub unsafe fn finish_smoke(w:HWND){
                 IsWindowVisible(cell)==0 && GetWindowTextW(cell,value.as_mut_ptr(),value.len() as i32)==0
             })
     });
-    if !passed||!text_ok||!stale_cleared{
+    let (sender,receiver)=mpsc::channel();
+    with(|s|{s.preset.job=Some(receiver);s.preset.accept_job=true;});
+    command(w,BACK);
+    // Reopen the preview before the previous worker completes. Retain the
+    // worker slot, but never show its old result in this new view.
+    with(|s|s.preset.visible=true);
+    let queued=sender.send(Ok(Vec::new())).is_ok();
+    poll(w);
+    let stale_job_ignored=queued&&with(|s|s.preset.job.is_none()&&s.preset.rows.is_none())
+        .unwrap_or(false);
+    if !passed||!text_ok||!stale_cleared||!stale_job_ignored{
         with(|s|s.error=Some("The native preset preview did not paint or clear the expected rows.".into()));
     }
     DestroyWindow(w);

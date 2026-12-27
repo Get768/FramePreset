@@ -1,0 +1,24 @@
+name: Verify a late preset result cannot reach a reopened view
+on:
+  push:
+    branches: [rust-native-preset-late-result-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-native-preset-late-result-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '3c9ced87050830b7eac034a154d8271ae3a795e2') { throw 'Unexpected installer baseline' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-native-preset-late-result.yml,src/native/preset_ui.rs,tools/windows/build-native-rust.ps1') { throw 'Unexpected test scope' }
+          ./tools/windows/build-native-rust.ps1
+          python tools/windows/test-keyboard-language.py

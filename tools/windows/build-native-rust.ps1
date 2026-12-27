@@ -265,15 +265,15 @@ function Invoke-SteamInventorySmoke([string]$App, $Proof, $Fixture, [string]$Dir
 }
 
 function Confirm-ReviewedPresetSmokeSource([string]$Source) {
-    $expected='9cbbf07968b572c1f7d6608a95a0a61ea1d80bbfe089df42b898f29a7c40b8ab'
+    $expected='59d28497708b32273b572fcdd79e1c247b15a4ee4449f0c30ff0c218ab1d44a0'
     $item=Get-Item -LiteralPath $Source
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $item.Length -lt 12220 -or $item.Length -gt 12491) { throw 'Unexpected fixture-bearing preset source type or size.' }
+        $item.Length -lt 12916 -or $item.Length -gt 13201) { throw 'Unexpected fixture-bearing preset source type or size.' }
     # Windows checkout may expand LF to CRLF. Pin the canonical exact source bytes containing the in-memory fixture.
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Source)).Replace("`r`n","`n"))
     $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-    if ($bytes.Length -ne 12220 -or $sha -ne $expected) { throw 'The preset renderer source or fixed synthetic fixture changed.' }
+    if ($bytes.Length -ne 12916 -or $sha -ne $expected) { throw 'The preset renderer source or fixed synthetic fixture changed.' }
     return $sha
 }
 function Invoke-PresetPreviewSmoke([string]$App,[string]$Directory,[ValidateSet('en-US','ru')][string]$Language,[switch]$CheckUsage) {
