@@ -19,8 +19,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '076ef2a016f60c9cc9a6556332dde2cf702113a6') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne '9e66cb805a7083917d57b8e46b3b261692422d11') { throw 'Unexpected parent' }
           $paths = @(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-godot-installed-picker.yml,src/native/steam_ui.rs,tools/windows/test-resealed-installed-game-picker.ps1') { throw 'Unexpected installer qualification change scope' }
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-godot-installed-picker.yml,tools/windows/test-resealed-installed-game-picker.ps1') { throw 'Unexpected installer qualification change scope' }
           ./tools/windows/build-native-rust.ps1
           ./tools/windows/test-resealed-installed-game-picker.ps1

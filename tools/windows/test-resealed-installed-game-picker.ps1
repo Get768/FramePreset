@@ -1,7 +1,8 @@
 # Test only: native installed app, synthetic headers, owned HWNDs, no game.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
-    $env:GITHUB_REF -cne 'refs/heads/rust-exe-picker-package-wip' -or
+    $env:GITHUB_REF -cne 'refs/heads/rust-godot-installed-picker-wip' -or
+    $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP) { throw 'Incorrect qualification lane.' }
 Add-Type -TypeDefinition @'
 using System;
@@ -206,7 +207,7 @@ try {
     Run-Quiet $setup[0].FullName ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="'+$dir+'"')
     $exe=Join-Path $dir 'FramePreset.exe'
     $pack=Get-Content 'dist/rust-windows-x64/build-receipt.json' -Raw | ConvertFrom-Json
-    if ((Get-FileHash -LiteralPath $exe).Hash -ine $pack.appExeSha256) { throw 'Installed binary differs from receipt.' }
+    if ($pack.sourceCommit -cne $env:GITHUB_SHA -or (Get-FileHash -LiteralPath $exe).Hash -ine $pack.appExeSha256) { throw 'Installed binary differs from receipt.' }
     $p=Start-Process $exe -WorkingDirectory $docs -ArgumentList @('--language','en-US') -PassThru
     $main=Await {
         foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) { if (OwnedButton $w 107) { return $w } }
