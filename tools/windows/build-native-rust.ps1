@@ -297,14 +297,14 @@ function Invoke-PresetPreviewSmoke([string]$App,[string]$Directory,[ValidateSet(
 }
 
 function Confirm-ReviewedPreferenceTestSource([string]$Source) {
-    $expected='ca698778e8a2b158a58ab9efb01e7fc9ec053aaf9186e9d20d2f1cba34d2702d'
+    $expected='bd46f7658eacfd59c1751208dae9de9f8a525d26bc75919c142f49f2c5a409d8'
     $item=Get-Item -LiteralPath $Source
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $item.Length -lt 15509 -or $item.Length -gt 15830) { throw 'Unexpected preference test source type or size.' }
+        $item.Length -lt 15582 -or $item.Length -gt 15904) { throw 'Unexpected preference test source type or size.' }
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Source)).Replace("`r`n","`n"))
     $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-    if ($bytes.Length -ne 15509 -or $sha -ne $expected) { throw 'The reviewed native preference fixture changed.' }
+    if ($bytes.Length -ne 15582 -or $sha -ne $expected) { throw 'The reviewed native preference fixture changed.' }
     return $sha
 }
 function Assert-PreferenceTestProof([string]$Stdout,[string]$TestName) {
