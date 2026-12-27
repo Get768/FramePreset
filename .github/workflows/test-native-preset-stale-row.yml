@@ -18,7 +18,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '82901ad84410605281b2c08ef80dc9818886a5fc') { throw 'Unexpected installer baseline' }
-          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-native-preset-stale-row.yml,src/native/preset_ui.rs') { throw 'Unexpected test scope' }
+          if ((git rev-parse HEAD^).Trim() -ne '705752fd9ec9e1332000f83c30e57b3a5bd3162f') { throw 'Unexpected installer baseline' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-native-preset-stale-row.yml,tools/windows/build-native-rust.ps1') { throw 'Unexpected test scope' }
           ./tools/windows/build-native-rust.ps1
           python tools/windows/test-keyboard-language.py
