@@ -1,0 +1,20 @@
+name: Verify the Steam candidate budget on a disposable library
+on:
+  push:
+    branches: [rust-steam-candidate-budget-wip]
+permissions:
+  contents: read
+jobs:
+  discover:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-steam-candidate-budget-wip'
+    strategy:
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: cargo test --locked --offline steam_discovery::tests

@@ -1091,6 +1091,31 @@ mod tests {
     }
 
     #[test]
+    fn oversized_library_reports_truncation_without_changing_manifests() {
+        let f = Fixture::new();
+        // A single real directory, reused by distinct fabricated app IDs. No
+        // installed game, process launch, launcher catalog or real account.
+        for index in 0..=MAX_CANDIDATES {
+            let id = 10000 + index as u32;
+            f.install("Synthetic Steam", id, &format!("Fixture {id}"), "Fixture", 4);
+        }
+        let manifest_dir = f.path("Synthetic Steam/steamapps");
+        let before: Vec<_> = (0..=MAX_CANDIDATES).map(|index| {
+            let path = manifest_dir.join(format!("appmanifest_{}.acf", 10000 + index));
+            let bytes = fs::read(&path).unwrap();
+            let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+            (path, bytes, stamp)
+        }).collect();
+        let found = discover_steam(&[LauncherPath::SteamLibrary(f.path("Synthetic Steam"))]);
+        assert!(found.truncated && found.issues.is_empty());
+        assert_eq!(found.games.len(), MAX_CANDIDATES);
+        assert!(found.games.iter().enumerate().all(|(index, game)|
+            game.app_id == 10000 + index as u32 && game.profile == ProfileStatus::Unsupported));
+        assert!(before.into_iter().all(|(path, bytes, stamp)|
+            fs::read(&path).unwrap() == bytes && fs::metadata(&path).unwrap().modified().unwrap() == stamp));
+    }
+
+    #[test]
     fn caps_catalog_paths_and_oversize_metadata() {
         let f = Fixture::new();
         let mut input = String::from("\"libraryfolders\" {");
