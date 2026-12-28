@@ -1,7 +1,7 @@
 # Test only: native release-mode candidate, synthetic CSV, owned HWNDs, no game.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
-    $env:GITHUB_REF -cne 'refs/heads/rust-installed-csv-no-overwrite-wip' -or
+    $env:GITHUB_REF -cnotin @('refs/heads/rust-installed-csv-no-overwrite-wip','refs/heads/rust-installed-csv-format-help-wip') -or
     $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP) { throw 'Incorrect qualification lane.' }
 Add-Type -TypeDefinition @'
 using System;
@@ -178,6 +178,24 @@ try {
     $exe=Join-Path $dir 'FramePreset.exe'
     $pack=Get-Content 'dist/rust-windows-x64/build-receipt.json' -Raw | ConvertFrom-Json
     if ((Get-FileHash -LiteralPath $exe).Hash -ine $pack.appExeSha256) { throw 'Installed binary differs from receipt.' }
+    if ($env:GITHUB_REF -ceq 'refs/heads/rust-installed-csv-format-help-wip') {
+        $other=Join-Path $base 'PresentMon v2 fixture.csv'
+        [IO.File]::WriteAllLines($other,@(
+            'Application,ProcessID,SwapChainAddress,PresentRuntime,CPUStartTime,FrameTime'
+            'Example.exe,42,0xABC,DXGI,0.016,16'
+            'Example.exe,42,0xABC,DXGI,0.032,16'
+            'Example.exe,42,0xABC,DXGI,0.048,16'
+        ),[Text.UTF8Encoding]::new($false))
+        $otherHash=(Get-FileHash -LiteralPath $other).Hash
+        foreach ($locale in @('en-US','ru')) {
+            $bad=Start-Process $exe -WorkingDirectory $docs -ArgumentList ('--language '+$locale+' --csv-gui-smoke "'+$other+'"') -PassThru
+            try {
+                if (-not $bad.WaitForExit(20000) -or $bad.ExitCode -ne 3) { throw 'Installed app did not reject v2 columns.' }
+            } finally { if (-not $bad.HasExited) { $bad.Kill(); [void]$bad.WaitForExit(5000) } }
+        }
+        if ((Get-FileHash -LiteralPath $other).Hash -cne $otherHash) { throw 'The v2 input was modified.' }
+        Write-Output 'FRAMEPRESET_INSTALLED_CSV_FORMAT_REFUSAL_PASS v2=refused inputs_unchanged=yes en_us=yes ru=yes'
+    }
     $p=Start-Process $exe -WorkingDirectory $docs -ArgumentList @('--language','en-US') -PassThru
     $main=Await {
         foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {

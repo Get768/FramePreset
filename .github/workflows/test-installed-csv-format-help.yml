@@ -1,0 +1,25 @@
+name: Verify installed CSV format guidance leaves import and export intact
+on:
+  push:
+    branches: [rust-installed-csv-format-help-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-installed-csv-format-help-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate the installed app and its native file dialogs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD^).Trim() -ne '948f9766dda957ac2cdbb7dd300cb24384a2cf15') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-installed-csv-format-help.yml,src/native/csv_ui.rs,tools/windows/build-native-rust.ps1,tools/windows/test-installed-csv-no-overwrite.ps1') { throw 'Unexpected change scope' }
+          ./tools/windows/build-native-rust.ps1
+          ./tools/windows/test-installed-csv-no-overwrite.ps1
