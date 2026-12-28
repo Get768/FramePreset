@@ -147,6 +147,31 @@ function Invoke-OfflineCsvSmoke([string]$App, $Proof, $Fixture, [string]$Directo
     return [ordered]@{status='passed'; nativeRecordedDataRoute=$true; missingFileCheck=$(if ($CheckMissing) {'passed'} else {'not-run'})}
 }
 
+function Invoke-InstalledCsvEncodingSmoke([string]$App, $Fixture, [string]$Directory) {
+    if ((Read-Sha $Fixture.path) -ne $Fixture.sha256) { throw 'The reviewed CSV fixture unexpectedly changed.' }
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $bigEndian=[Text.UnicodeEncoding]::new($true,$false,$true)
+    [byte[]]$valid=$bigEndian.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Fixture.path)))
+    [byte[]]$invalid=$valid + [byte]0x20
+    $folder=Split-Path -LiteralPath $Fixture.path
+    $passes=[ordered]@{}
+    foreach ($case in @(
+        @{name='bomlessUtf16Be'; bytes=$valid; exitCode=0},
+        @{name='truncatedUtf16Be'; bytes=$invalid; exitCode=3}
+    )) {
+        $path=Join-Path $folder ($case.name + '.csv')
+        $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try { $file.Write($case.bytes,0,$case.bytes.Length) } finally { $file.Dispose() }
+        $expected=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($case.bytes)).ToLowerInvariant()
+        if ((Read-Sha $path) -cne $expected) { throw 'Encoding fixture differs from reviewed bytes.' }
+        $rc=Start-Bounded $App @('--csv-gui-smoke',$path) $Directory 30 @($case.exitCode)
+        if ($rc -ne $case.exitCode -or (Read-Sha $path) -cne $expected) { throw 'Unexpected CSV encoding smoke outcome.' }
+        $passes[$case.name]=[ordered]@{exitCode=$rc; fixtureSha256=$expected}
+    }
+    if ((Read-Sha $Fixture.path) -ne $Fixture.sha256) { throw 'The CSV import modified its reviewed fixture.' }
+    return $passes
+}
+
 function Confirm-ReviewedCsvExportSources([string]$Repository) {
     $expected = [ordered]@{
         'src/main.rs'='cf4c951b5ff3160fa22413e78ec8124e354bfc1843506893fbe8444f8d0a6e3f'
@@ -482,6 +507,9 @@ try {
             installed=Invoke-OfflineCsvSmoke $installedApp $installedProof $csvFixture $work
             liveCaptureTested=$false; modalPickerTested=$false
         }
+    }
+    if ($null -ne $csvFixture -and [version]$version -ge [version]'0.1.7') {
+        $csvProof['installedEncodingControls']=Invoke-InstalledCsvEncodingSmoke $installedApp $csvFixture $work
     }
     if ($null -ne $csvExportSources) {
         $csvExportProof=[ordered]@{
