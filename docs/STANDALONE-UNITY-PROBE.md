@@ -13,3 +13,14 @@ The diagnostic recognized the game files in an offline inspected copy.
 The game was not started for this check, no settings were applied, and no
 game binaries are included or fetched by CI. The test job uses a tiny
 synthetic header fixture for native Windows regression testing.
+
+## Installed preview: choose a game executable
+
+In the Rust Windows preview, open the Steam library view and choose one local
+game executable. This is manual identification, not auto-discovery or a request
+to start recording FPS. A Godot hint recognizes a same-name adjacent PCK or an
+EOF-embedded pack header, following the [Godot pack reader](https://github.com/godotengine/godot/blob/4.3-stable/core/io/file_access_pack.cpp).
+It does not read the pack index or its assets. Section-only and post-signed
+layouts without a recognized footer may be unknown. If Unity and Godot markers
+both match, the picker reports conflicting markers rather than guessing.
+None of these results enables edits, launches the game or verifies its identity.

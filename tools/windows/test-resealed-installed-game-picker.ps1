@@ -190,6 +190,10 @@ $godot=Join-Path $docs 'Годот 東京.exe'
 $pck=Join-Path $docs 'Годот 東京.pck'
 $embedded=Join-Path $docs 'Один файл 京都.exe'
 $broken=Join-Path $docs 'Неверный пакет 京都.exe'
+$mixed=Join-Path $docs 'Два движка 京都.exe'
+$mixedData=Join-Path $docs 'Два движка 京都_Data'
+[void][IO.Directory]::CreateDirectory($mixedData)
+$mixedBoot=Join-Path $mixedData 'boot.config'
 $data=Join-Path $docs 'Игра 雪_Data'
 [void][IO.Directory]::CreateDirectory($data)
 $boot=Join-Path $data 'boot.config'
@@ -208,7 +212,9 @@ foreach ($fixture in @(@{path=$embedded;length=100},@{path=$broken;length=4096})
 }
 Write-Header $player $true
 [IO.File]::WriteAllText($boot,'gc-max-time-slice=3')
-$hashes=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+[IO.File]::WriteAllText($mixedBoot,'gc-max-time-slice=3')
+[IO.File]::Copy($embedded,$mixed)
+$hashes=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken,$mixed,$mixedBoot) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
 $original=[string]$env:LOCALAPPDATA
 $p=$null
 try {
@@ -232,6 +238,7 @@ try {
         @{path=$godot;text='Standalone Godot export detected. No game settings are changed.'},
         @{path=$embedded;text='Standalone Godot export detected. No game settings are changed.'},
         @{path=$broken;text='This file did not match a supported standalone Unity or Godot layout.'},
+        @{path=$mixed;text='Conflicting Unity and Godot markers. No game settings are changed.'},
         @{path=$wrong;text='This file did not match a supported standalone Unity or Godot layout.'}
     )) {
         Click $main 126
@@ -251,8 +258,8 @@ try {
         if (OwnedButton $result 1) { Click $result 1 } else { Click $result 2 }
         [void](Await { -not [PickerProbe]::IsWindow($result) } 'dismissed classification')
     }
-    $after=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
-    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 8) {
+    $after=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken,$mixed,$mixedBoot) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 10) {
         throw 'Selected files or directory changed.'
     }
     if (-not [PickerProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) -or -not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'App did not close normally.' }
@@ -268,4 +275,4 @@ try {
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Write-Output 'FRAMEPRESET_GODOT_EMBEDDED_INSTALLED_PASS uninstall=yes embedded=hint invalid_footer=refused sidecar=hint unity=hint cancel=silent inputs=unchanged'
+Write-Output 'FRAMEPRESET_GODOT_CONFLICT_INSTALLED_PASS uninstall=yes embedded=hint invalid_footer=refused conflicting=reported sidecar=hint unity=hint cancel=silent inputs=unchanged'
