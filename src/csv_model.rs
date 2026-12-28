@@ -24,7 +24,7 @@ fn local_file_parts<'a>(path:&'a str,extension:&str)->Option<(&'a str,Vec<&'a st
 }
 
 fn legal(part:&str)->bool {
-    if part.is_empty() || part.ends_with(['.',' ']) || part.len()>255*4 ||
+    if part.is_empty() || part.ends_with(['.',' ']) || part.encode_utf16().count()>255 ||
         part.chars().any(|c|c.is_control() || "<>:\"|?*/".contains(c)) { return false; }
     let base=part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     if matches!(base.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$") { return false; }
@@ -97,6 +97,18 @@ mod tests {
             assert!(local_csv_parts(bad).is_none(),"{bad}");
         }
     }
+    #[test] fn each_windows_component_is_bounded_in_utf16_units() {
+        for (extension, admit) in [("csv",local_csv_parts as fn(&str)->Option<(&str,Vec<&str>)>),
+                                   ("txt",local_summary_parts)] {
+            for stem in ["a".repeat(251), "я".repeat(251), format!("{}я", "🎮".repeat(125))] {
+                assert!(admit(&format!("C:\\{stem}.{extension}")).is_some());
+                assert!(admit(&format!("C:\\{stem}x.{extension}")).is_none());
+            }
+            let dir = "🎮".repeat(128);
+            assert!(admit(&format!("C:\\{dir}\\file.{extension}")).is_none());
+        }
+    }
+
     #[test] fn summary_path_is_a_new_local_text_filename() {
         for ok in [r"C:\Users\Гость\Frame summary.TXT",r"D:\result.txt"] {
             assert!(local_summary_parts(ok).is_some());
