@@ -1,12 +1,12 @@
-name: Qualify installed Unity and Godot game picker
+name: Qualify installed picker for embedded Godot exports
 on:
   push:
-    branches: [rust-godot-installed-picker-wip]
+    branches: [rust-godot-embedded-installed-wip]
 permissions:
   contents: read
 jobs:
   qualify:
-    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-godot-installed-picker-wip'
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-godot-embedded-installed-wip'
     runs-on: windows-2025
     timeout-minutes: 18
     steps:
@@ -19,7 +19,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '9e66cb805a7083917d57b8e46b3b261692422d11') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne 'c5207aa928b8e1f87b1cbd2dd440a8b7bc01e679') { throw 'Unexpected parent' }
           $paths = @(git diff --name-only HEAD^ HEAD)
           if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-godot-installed-picker.yml,tools/windows/test-resealed-installed-game-picker.ps1') { throw 'Unexpected installer qualification change scope' }
           ./tools/windows/build-native-rust.ps1

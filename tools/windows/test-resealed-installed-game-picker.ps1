@@ -1,7 +1,7 @@
 # Test only: native installed app, synthetic headers, owned HWNDs, no game.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
-    $env:GITHUB_REF -cne 'refs/heads/rust-godot-installed-picker-wip' -or
+    $env:GITHUB_REF -cnotin @('refs/heads/rust-godot-installed-picker-wip', 'refs/heads/rust-godot-embedded-installed-wip') -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP) { throw 'Incorrect qualification lane.' }
 Add-Type -TypeDefinition @'
@@ -188,6 +188,8 @@ $player=Join-Path $docs 'UnityPlayer.dll'
 $wrong=Join-Path $docs 'Другой EXE.exe'
 $godot=Join-Path $docs 'Годот 東京.exe'
 $pck=Join-Path $docs 'Годот 東京.pck'
+$embedded=Join-Path $docs 'Один файл 京都.exe'
+$broken=Join-Path $docs 'Неверный пакет 京都.exe'
 $data=Join-Path $docs 'Игра 雪_Data'
 [void][IO.Directory]::CreateDirectory($data)
 $boot=Join-Path $data 'boot.config'
@@ -197,9 +199,16 @@ Write-Header $godot $false
 $payload=[byte[]]::new(100)
 [Array]::Copy([byte[]](71,68,80,67,2,0,0,0,4,0,0,0),$payload,12)
 [IO.File]::WriteAllBytes($pck,$payload)
+foreach ($fixture in @(@{path=$embedded;length=100},@{path=$broken;length=4096})) {
+    Write-Header $fixture.path $false
+    $prefix=[IO.File]::ReadAllBytes($fixture.path)
+    $length=[BitConverter]::GetBytes([uint64]$fixture.length)
+    $footer=[byte[]](71,68,80,67)
+    [IO.File]::WriteAllBytes($fixture.path,[byte[]]($prefix+$payload+$length+$footer))
+}
 Write-Header $player $true
 [IO.File]::WriteAllText($boot,'gc-max-time-slice=3')
-$hashes=@(@($game,$wrong,$player,$boot,$godot,$pck) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+$hashes=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
 $original=[string]$env:LOCALAPPDATA
 $p=$null
 try {
@@ -221,6 +230,8 @@ try {
     foreach ($case in @(
         @{path=$game;text='Standalone Unity game. Monitoring only; no settings can be changed.'},
         @{path=$godot;text='Standalone Godot export detected. No game settings are changed.'},
+        @{path=$embedded;text='Standalone Godot export detected. No game settings are changed.'},
+        @{path=$broken;text='This file did not match a supported standalone Unity or Godot layout.'},
         @{path=$wrong;text='This file did not match a supported standalone Unity or Godot layout.'}
     )) {
         Click $main 126
@@ -240,8 +251,8 @@ try {
         if (OwnedButton $result 1) { Click $result 1 } else { Click $result 2 }
         [void](Await { -not [PickerProbe]::IsWindow($result) } 'dismissed classification')
     }
-    $after=@(@($game,$wrong,$player,$boot,$godot,$pck) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
-    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 6) {
+    $after=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 8) {
         throw 'Selected files or directory changed.'
     }
     if (-not [PickerProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) -or -not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'App did not close normally.' }
@@ -257,4 +268,4 @@ try {
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Write-Output 'FRAMEPRESET_GODOT_INSTALLED_PICKER_PASS uninstall=yes unity=hint godot=hint mismatched=refused cancel=silent inputs=unchanged'
+Write-Output 'FRAMEPRESET_GODOT_EMBEDDED_INSTALLED_PASS uninstall=yes embedded=hint invalid_footer=refused sidecar=hint unity=hint cancel=silent inputs=unchanged'
