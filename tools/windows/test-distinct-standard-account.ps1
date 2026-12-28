@@ -114,15 +114,40 @@ try {
     if ($LASTEXITCODE -ne 0 -or $groups -cnotmatch '"S-1-16-8192"') {
         throw 'Child is not at medium integrity.'
     }
-    $stage='PROFILE'
-    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
-    $home=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-    if (-not $home -or -not $local.StartsWith($home.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or
-        -not [IO.Directory]::Exists($local)) { throw 'Expected a loaded local account profile.' }
+    $stage='PROFILE_REGISTRATION'
+    # Secondary logon may load HKCU before the user's AppData directory exists.
+    # DoNotVerify resolves known folders without creating them:
+    # https://learn.microsoft.com/dotnet/api/system.environment.specialfolderoption
+    $registered=Get-ItemPropertyValue -LiteralPath ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\"+$ExpectedSid) -Name ProfileImagePath
+    $option=[Environment+SpecialFolderOption]::DoNotVerify
+    $home=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile,$option)
+    if (-not $registered -or -not $home -or
+        -not [IO.Path]::IsPathRooted($home) -or -not [IO.Directory]::Exists($home) -or
+        -not [string]::Equals([IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($registered)).TrimEnd('\'),
+                             [IO.Path]::GetFullPath($home).TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Expected the profile directory registered for the disposable SID.'
+    }
+    $stage='PROFILE_LOCAL_DATA'
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData,$option)
+    $expectedLocal=Join-Path $home 'AppData\Local'
+    if (-not $local -or -not [IO.Path]::IsPathRooted($local) -or
+        -not [string]::Equals([IO.Path]::GetFullPath($local).TrimEnd('\'),
+                             [IO.Path]::GetFullPath($expectedLocal).TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'LocalApplicationData did not resolve inside the disposable profile.'
+    }
     if ($HostOnly) {
         'FRAMEPRESET_STANDARD_ACCOUNT_CHILD_HOST_PASS token=medium non_admin=yes own_profile=yes' |
             Set-Content -LiteralPath (Join-Path $PSScriptRoot 'results/result.txt') -Encoding ascii
         exit 0
+    }
+    $stage='PROFILE_LOCAL_CREATE'
+    $created=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData,
+                                           [Environment+SpecialFolderOption]::Create)
+    if (-not $created -or
+        -not [string]::Equals([IO.Path]::GetFullPath($created).TrimEnd('\'),
+                             [IO.Path]::GetFullPath($local).TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase) -or
+        -not [IO.Directory]::Exists($created)) {
+        throw 'LocalApplicationData initialization did not match the validated path.'
     }
     $stage='PREEXISTING_INSTALL'
     $install=Join-Path $local 'FramePreset-QA'
@@ -179,7 +204,7 @@ try {
         if ((Test-Path -LiteralPath $failure -PathType Leaf) -and (Get-Item -LiteralPath $failure).Length -le 80) {
             $stage=(Get-Content -LiteralPath $failure -TotalCount 1)
         }
-        if ($stage -cin @('IDENTITY','TOKEN','PROFILE','PREEXISTING_INSTALL','INSTALLER','INSTALL_RECEIPT','APP','UNINSTALL')) {
+        if ($stage -cin @('IDENTITY','TOKEN','PROFILE_REGISTRATION','PROFILE_LOCAL_DATA','PROFILE_LOCAL_CREATE','PREEXISTING_INSTALL','INSTALLER','INSTALL_RECEIPT','APP','UNINSTALL')) {
             throw "Distinct-account test failed at $stage (exit $($child.ExitCode))."
         }
         $detail=''

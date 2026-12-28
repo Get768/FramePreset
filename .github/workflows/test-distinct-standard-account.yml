@@ -19,6 +19,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne '68f1c077e4fc253d3242e0bb04b20f4325379bdf') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne 'de71a04d775a152452f6c2b371b2e93399e3de12') { throw 'Unexpected parent' }
           if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-distinct-standard-account.yml,tools/windows/test-distinct-standard-account.ps1') { throw 'Unexpected qualification change scope' }
           ./tools/windows/test-distinct-standard-account.ps1 -HostOnly
