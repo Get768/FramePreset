@@ -64,6 +64,7 @@ public static class PickerProbe {
         },IntPtr.Zero);
         return edits.Count==1 ? edits[0] : IntPtr.Zero;
     }
+    public static string ReadOwnedText(IntPtr w,uint pid) { return Own(w,pid) ? TextOf(w) : null; }
     static string TextOf(IntPtr w) {
         IntPtr result;
         var actual=new StringBuilder(2048);
@@ -119,7 +120,7 @@ function Click([IntPtr]$window,[int]$id) {
 function Dialog {
     Await {
         foreach ($w in [PickerProbe]::Top([uint32]$p.Id)) {
-            if ([PickerProbe]::Kind($w) -ceq '#32770' -and [PickerProbe]::GetWindow($w,4) -eq $main -and (OwnedButton $w 1)) { return $w }
+            if ([PickerProbe]::Kind($w) -ceq '#32770' -and [PickerProbe]::GetWindow($w,4) -eq $main -and (OwnedButton $w 2)) { return $w }
         }
     } 'owned common file dialog'
 }
@@ -246,19 +247,21 @@ try {
     if ($env:GITHUB_REF -ceq 'refs/heads/rust-installed-csv-format-help-wip') {
         $filter=[PickerProbe]::GetDlgItem($main,106)
         if (-not [PickerProbe]::Own($filter,[uint32]$p.Id) -or -not [PickerProbe]::SetVerify($filter,'42')) { throw 'Could not set the prior recording PID.' }
+        Write-Output 'Canceling another Open while a PID is selected.'
         Click $main 103
         $cancelOpen=Dialog
         Click $cancelOpen 2
-        [void](Await { -not [PickerProbe]::IsWindow($cancelOpen) } 'open cancellation')
-        Click $main 105
-        [void](Await { OwnedButton $main 116 } 'prior PID still has recording samples')
+        [void](Await { -not [PickerProbe]::IsWindow($cancelOpen) -and (OwnedButton $main 116) } 'open cancellation')
+        if ([PickerProbe]::ReadOwnedText($filter,[uint32]$p.Id) -cne '42') { throw 'Cancel changed the current PID.' }
         $second=Join-Path $docs 'Recording with a different process.csv'
         $report=Join-Path $docs 'Different process summary.txt'
         $data=[IO.File]::ReadAllText($record) -replace '(?m)^42,','84,'
         [IO.File]::WriteAllText($second,$data,[Text.UTF8Encoding]::new($false))
         $secondHash=(Get-FileHash -LiteralPath $second).Hash
+        Write-Output 'Opening a second recording for a different PID.'
         Click $main 103
         Submit (Dialog) $second
+        [void](Await { [PickerProbe]::ReadOwnedText($filter,[uint32]$p.Id) -ceq '' -and (OwnedButton $main 116) } 'new unfiltered recording')
         Click $main 116
         Submit (Dialog) $report -isSave
         [void](Await { Test-Path -LiteralPath $report -PathType Leaf } 'report for new recording')
