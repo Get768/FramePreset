@@ -1,4 +1,5 @@
 # Hosted-only, disposable second-account smoke. Never run on a user PC.
+param([switch]$HostOnly)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
     $env:GITHUB_REF -cne 'refs/heads/rust-distinct-standard-account-wip' -or
@@ -15,18 +16,32 @@ if ($null -eq $secondary -or $secondary.StartMode -eq 'Disabled' -or
     )).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'This hosted image cannot provision a disposable secondary account.'
 }
-$build=Join-Path $PWD 'dist/rust-windows-x64'
-$receipt=Get-Content -LiteralPath (Join-Path $build 'build-receipt.json') -Raw | ConvertFrom-Json
-$setup=@(Get-ChildItem -LiteralPath $build -File -Filter '*-Setup.exe')
-if ($setup.Count -ne 1 -or $receipt.sourceCommit -cne $env:GITHUB_SHA -or
-    $receipt.appExeSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-    ($setup[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    throw 'Expected one installer from the current source receipt.'
+if (-not $HostOnly) {
+    $build=Join-Path $PWD 'dist/rust-windows-x64'
+    $receipt=Get-Content -LiteralPath (Join-Path $build 'build-receipt.json') -Raw | ConvertFrom-Json
+    $setup=@(Get-ChildItem -LiteralPath $build -File -Filter '*-Setup.exe')
+    if ($setup.Count -ne 1 -or $receipt.sourceCommit -cne $env:GITHUB_SHA -or
+        $receipt.appExeSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        ($setup[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Expected one installer from the current source receipt.'
+    }
+    $hash=(Get-FileHash -LiteralPath $setup[0].FullName).Hash
+    $sums=Get-Content -LiteralPath (Join-Path $build 'SHA256SUMS.txt')
+    if (@($sums | Where-Object {$_ -ieq "$hash  $($setup[0].Name)"}).Count -ne 1) {
+        throw 'Missing exact installer digest.'
+    }
 }
-$hash=(Get-FileHash -LiteralPath $setup[0].FullName).Hash
-$sums=Get-Content -LiteralPath (Join-Path $build 'SHA256SUMS.txt')
-if (@($sums | Where-Object {$_ -ieq "$hash  $($setup[0].Name)"}).Count -ne 1) {
-    throw 'Missing exact installer digest.'
+# Only fixed classifications leave the VM. Never publish raw shell streams.
+function Get-ChildBootReason([string]$Text) {
+    if ($Text -match 'PSSecurityException|AuthorizationManagerCheckFailed|running scripts is disabled|not digitally signed') {
+        return 'CHILD_SCRIPT_POLICY'
+    }
+    if ($Text -match 'cannot be found|does not exist|not recognized|FileNotFound|CommandNotFound') {
+        return 'CHILD_SCRIPT_PATH'
+    }
+    if ($Text -match 'Access is denied|UnauthorizedAccess') { return 'CHILD_ACCESS' }
+    if ([string]::IsNullOrWhiteSpace($Text)) { return 'CHILD_NO_STDERR' }
+    return 'CHILD_OTHER_STDERR'
 }
 $oldSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $id=[Guid]::NewGuid().ToString('N')
@@ -58,12 +73,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot grant read-only access to the staged test.' }
     & $acl $results /grant:r "*${sid}:(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot grant write access to the result directory.' }
-    $staged=Join-Path $root 'FramePreset-Setup.exe'
-    Copy-Item -LiteralPath $setup[0].FullName -Destination $staged
-    if ((Get-FileHash -LiteralPath $staged).Hash -cne $hash) { throw 'Staged installer changed.' }
+    if (-not $HostOnly) {
+        $staged=Join-Path $root 'FramePreset-Setup.exe'
+        Copy-Item -LiteralPath $setup[0].FullName -Destination $staged
+        if ((Get-FileHash -LiteralPath $staged).Hash -cne $hash) { throw 'Staged installer changed.' }
+    }
     $script=Join-Path $root 'standard-child.ps1'
     @'
-param([string]$ExpectedSid, [string]$ExpectedHash)
+param([string]$ExpectedSid, [string]$ExpectedHash, [switch]$HostOnly)
 $ErrorActionPreference='Stop'
 function Invoke-Bounded([string]$Exe,[string]$Arguments,[int]$Seconds) {
     $p=Start-Process -FilePath $Exe -ArgumentList $Arguments -WorkingDirectory $PSScriptRoot -PassThru
@@ -85,20 +102,29 @@ function OwnRegistration($hive) {
         } finally { $base.Dispose() }
     }
 }
+$stage='IDENTITY'
 try {
     $who=[Security.Principal.WindowsIdentity]::GetCurrent()
     if ($who.User.Value -cne $ExpectedSid -or $who.Groups.Value -contains 'S-1-5-32-544') {
         throw 'Child is not the expected non-administrator account.'
     }
+    $stage='TOKEN'
     $subject=Join-Path $env:SystemRoot 'System32/whoami.exe'
     $groups=(& $subject /groups /fo csv /nh) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $groups -cnotmatch '"S-1-16-8192"') {
         throw 'Child is not at medium integrity.'
     }
+    $stage='PROFILE'
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     $home=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
     if (-not $home -or -not $local.StartsWith($home.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or
         -not [IO.Directory]::Exists($local)) { throw 'Expected a loaded local account profile.' }
+    if ($HostOnly) {
+        'FRAMEPRESET_STANDARD_ACCOUNT_CHILD_HOST_PASS token=medium non_admin=yes own_profile=yes' |
+            Set-Content -LiteralPath (Join-Path $PSScriptRoot 'results/result.txt') -Encoding ascii
+        exit 0
+    }
+    $stage='PREEXISTING_INSTALL'
     $install=Join-Path $local 'FramePreset-QA'
     $current=[Microsoft.Win32.RegistryHive]::CurrentUser
     $machine=[Microsoft.Win32.RegistryHive]::LocalMachine
@@ -106,13 +132,17 @@ try {
         throw 'Refusing to overwrite an existing installation.'
     }
     $flags='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    $stage='INSTALLER'
     Invoke-Bounded (Join-Path $PSScriptRoot 'FramePreset-Setup.exe') ($flags+' /SP- /DIR="'+$install+'"') 70
+    $stage='INSTALL_RECEIPT'
     $image=Join-Path $install 'FramePreset.exe'
     if ((Get-FileHash -LiteralPath $image).Hash -ine $ExpectedHash -or @(OwnRegistration $machine).Count -or
         (@(OwnRegistration $current | Select-Object -Unique) -join ',') -ine $install) {
         throw 'Installed binary or per-user registration did not match.'
     }
+    $stage='APP'
     Invoke-Bounded $image '--self-test' 15
+    $stage='UNINSTALL'
     $uninstall=@(Get-ChildItem -LiteralPath $install -File -Filter 'unins*.exe')
     if ($uninstall.Count -ne 1 -or ($uninstall[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Expected one owned uninstaller.'
@@ -127,22 +157,45 @@ try {
         Set-Content -LiteralPath (Join-Path $PSScriptRoot 'results/result.txt') -Encoding ascii
     exit 0
 } catch {
-    $_.Exception.Message | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'results/failure.txt') -Encoding utf8
+    $stage | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'results/failure.txt') -Encoding ascii
     exit 1
 }
 '@ | Set-Content -LiteralPath $script -Encoding utf8
     $shell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $credential=[pscredential]::new("$env:COMPUTERNAME\$name",$password)
+    $shellOut=Join-Path $root 'powershell.stdout'
+    $shellErr=Join-Path $root 'powershell.stderr'
+    $arguments='-NoLogo -NoProfile -NonInteractive -File "'+$script+'" -ExpectedSid '+$sid
+    if ($HostOnly) { $arguments+=' -HostOnly' }
+    else { $arguments+=' -ExpectedHash '+$receipt.appExeSha256 }
     $child=Start-Process -FilePath $shell -Credential $credential -LoadUserProfile -PassThru -WorkingDirectory $root `
-        -ArgumentList ('-NoLogo -NoProfile -NonInteractive -File "'+$script+'" -ExpectedSid '+$sid+' -ExpectedHash '+$receipt.appExeSha256)
-    if (-not $child.WaitForExit(190000)) { throw 'Distinct-account test timed out.' }
+        -RedirectStandardOutput $shellOut -RedirectStandardError $shellErr `
+        -ArgumentList $arguments
+    $budget=if ($HostOnly) { 30000 } else { 190000 }
+    if (-not $child.WaitForExit($budget)) { throw 'Distinct-account test timed out.' }
     if ($child.ExitCode -ne 0) {
         $failure=Join-Path $root 'results/failure.txt'
-        if (Test-Path -LiteralPath $failure) { Write-Output (Get-Content -LiteralPath $failure -TotalCount 1) }
-        throw 'Distinct-account test failed.'
+        $stage = $null
+        if ((Test-Path -LiteralPath $failure -PathType Leaf) -and (Get-Item -LiteralPath $failure).Length -le 80) {
+            $stage=(Get-Content -LiteralPath $failure -TotalCount 1)
+        }
+        if ($stage -cin @('IDENTITY','TOKEN','PROFILE','PREEXISTING_INSTALL','INSTALLER','INSTALL_RECEIPT','APP','UNINSTALL')) {
+            throw "Distinct-account test failed at $stage (exit $($child.ExitCode))."
+        }
+        $detail=''
+        if ((Test-Path -LiteralPath $shellErr -PathType Leaf) -and (Get-Item -LiteralPath $shellErr).Length -le 16384) {
+            $detail=Get-Content -LiteralPath $shellErr -Raw
+        }
+        $class=Get-ChildBootReason $detail
+        throw "Distinct-account test did not report a phase: $class (exit $($child.ExitCode))."
     }
     $line=@(Get-Content -LiteralPath (Join-Path $root 'results/result.txt'))
-    if ($line.Count -ne 1 -or $line[0] -cne 'FRAMEPRESET_STANDARD_ACCOUNT_CHILD_PASS token=medium non_admin=yes own_profile=yes install=yes hkcu_only=yes uninstall=yes') {
+    $expected=if ($HostOnly) {
+        'FRAMEPRESET_STANDARD_ACCOUNT_CHILD_HOST_PASS token=medium non_admin=yes own_profile=yes'
+    } else {
+        'FRAMEPRESET_STANDARD_ACCOUNT_CHILD_PASS token=medium non_admin=yes own_profile=yes install=yes hkcu_only=yes uninstall=yes'
+    }
+    if ($line.Count -ne 1 -or $line[0] -cne $expected) {
         throw 'Missing exact standard-account receipt.'
     }
 } finally {
@@ -182,4 +235,8 @@ try {
         }
     } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 }
-Write-Output 'FRAMEPRESET_DISTINCT_STANDARD_ACCOUNT_PASS installed_hash=yes own_hkcu=yes app_self_test=yes uninstall=yes cleanup=yes fps=not_tested'
+if ($HostOnly) {
+    Write-Output 'FRAMEPRESET_DISTINCT_STANDARD_ACCOUNT_HOST_PASS token=medium non_admin=yes own_profile=yes cleanup=yes install=not_tested'
+} else {
+    Write-Output 'FRAMEPRESET_DISTINCT_STANDARD_ACCOUNT_PASS installed_hash=yes own_hkcu=yes app_self_test=yes uninstall=yes cleanup=yes fps=not_tested'
+}

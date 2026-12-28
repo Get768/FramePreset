@@ -1,4 +1,4 @@
-name: Qualify installer in a separate standard account
+name: Diagnose the hosted standard-account environment
 on:
   push:
     branches: [rust-distinct-standard-account-wip]
@@ -8,19 +8,17 @@ jobs:
   qualify:
     if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-distinct-standard-account-wip'
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify the exact Windows installer under a disposable standard account
+      - name: Check secondary logon and profile without building an installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD^).Trim() -ne 'd5295fe61d459f1918d6b492cdaa6a2c3372183a') { throw 'Unexpected parent' }
-          $paths = @(git diff --name-only HEAD^ HEAD)
-          if (($paths -join ',') -cne '.github/workflows/test-distinct-standard-account.yml,tools/windows/test-distinct-standard-account.ps1') { throw 'Unexpected qualification change scope' }
-          ./tools/windows/build-native-rust.ps1
-          ./tools/windows/test-distinct-standard-account.ps1
+          if ((git rev-parse HEAD^).Trim() -ne '68f1c077e4fc253d3242e0bb04b20f4325379bdf') { throw 'Unexpected parent' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-distinct-standard-account.yml,tools/windows/test-distinct-standard-account.ps1') { throw 'Unexpected qualification change scope' }
+          ./tools/windows/test-distinct-standard-account.ps1 -HostOnly
