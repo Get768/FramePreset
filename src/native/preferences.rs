@@ -1,6 +1,7 @@
 //! Narrow Windows preference store. Production location cannot be overridden.
+use crate::windows_abi::{FileInfo, GetFileInformationByHandle, LOCAL_APP_DATA, SHGetKnownFolderPath};
 use crate::prefs_model::{self,MAX_BYTES,DecodeError};
-use super::ffi::{Handle,FILETIME,CloseHandle};
+use super::ffi::{Handle,CloseHandle};
 use std::{ffi::{c_void,OsString},io,mem::{size_of,offset_of,zeroed},os::windows::ffi::{OsStrExt,OsStringExt},
           path::{Component,Path,PathBuf,Prefix},ptr::{null,null_mut},
           sync::atomic::{AtomicU64,Ordering},time::{SystemTime,UNIX_EPOCH}};
@@ -24,13 +25,6 @@ const OPEN_ALWAYS:u32=4;
 static NEXT:AtomicU64=AtomicU64::new(0);
 
 #[repr(C)]
-struct FileInfo{
-    attrs:u32,created:FILETIME,accessed:FILETIME,written:FILETIME,
-    volume:u32,size_hi:u32,size_lo:u32,links:u32,id_hi:u32,id_lo:u32,
-}
-#[repr(C)]
-struct Guid{a:u32,b:u16,c:u16,d:[u8;8]}
-#[repr(C)]
 struct Rename{
     flags:u32,root_dir:Handle,name_bytes:u32,name:[u16;2048],
 }
@@ -42,15 +36,10 @@ extern "system"{
     fn CreateDirectoryW(path:*const u16,security:Handle)->i32;
     fn CreateFileW(path:*const u16,access:u32,share:u32,security:Handle,disposition:u32,flags:u32,template:Handle)->Handle;
     fn GetFileType(file:Handle)->u32;
-    fn GetFileInformationByHandle(file:Handle,info:*mut FileInfo)->i32;
     fn ReadFile(file:Handle,buf:Handle,size:u32,received:*mut u32,overlapped:Handle)->i32;
     fn WriteFile(file:Handle,buf:*const c_void,size:u32,written:*mut u32,overlapped:Handle)->i32;
     fn FlushFileBuffers(file:Handle)->i32;
     fn SetFileInformationByHandle(file:Handle,class:u32,info:*const c_void,size:u32)->i32;
-}
-#[link(name="shell32")]
-extern "system"{
-    fn SHGetKnownFolderPath(folder:*const Guid,flags:u32,token:Handle,path:*mut *mut u16)->i32;
 }
 #[link(name="ole32")]
 extern "system"{
@@ -64,7 +53,6 @@ fn locale_file()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"Unsupport
 fn wide(path:&Path)->Vec<u16>{path.as_os_str().encode_wide().chain([0]).collect()}
 
 fn local_app_data()->io::Result<PathBuf>{
-    const LOCAL_APP_DATA:Guid=Guid{a:0xf1b32785,b:0x6fba,c:0x4fcf,d:[0x9d,0x55,0x7b,0x8e,0x7f,0x15,0x70,0x91]};
     struct Com;
     impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize();}}}
     struct Task(*mut u16);

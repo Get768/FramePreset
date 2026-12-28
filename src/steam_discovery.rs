@@ -642,30 +642,13 @@ fn single_link(file: &File) -> io::Result<bool> {
 
 #[cfg(windows)]
 fn windows_file_identity(file: &File) -> io::Result<Option<(u32, u32, u32)>> {
-    use std::ffi::c_void;
+    use crate::windows_abi::{FileInfo, GetFileInformationByHandle};
     use std::os::windows::io::AsRawHandle;
-    #[repr(C)]
-    struct ByHandleFileInformation {
-        attributes: u32,
-        creation: [u32; 2],
-        last_access: [u32; 2],
-        last_write: [u32; 2],
-        volume: u32,
-        size_hi: u32,
-        size_lo: u32,
-        link_count: u32,
-        index_hi: u32,
-        index_lo: u32,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetFileInformationByHandle(handle: *mut c_void, output: *mut ByHandleFileInformation) -> i32;
-    }
-    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::uninit();
+    let mut info = std::mem::MaybeUninit::<FileInfo>::uninit();
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
     if ok == 0 { return Err(io::Error::last_os_error()); }
     let info = unsafe { info.assume_init() };
-    Ok((info.attributes & 0x400 == 0 && info.link_count == 1).then_some((info.volume, info.index_hi, info.index_lo)))
+    Ok((info.attrs & 0x400 == 0 && info.links == 1).then_some((info.volume, info.index_hi, info.index_lo)))
 }
 
 #[cfg(windows)]

@@ -7,6 +7,8 @@ mod frame_analysis;
 mod i18n;
 mod model;
 mod steam_discovery;
+#[cfg(windows)]
+mod windows_abi;
 mod prefs_model;
 mod preset_copy;
 mod preset_planner;

@@ -1,7 +1,7 @@
 # Test only: native installed app, synthetic headers, owned HWNDs, no game.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
-    $env:GITHUB_REF -cnotin @('refs/heads/rust-godot-installed-picker-wip', 'refs/heads/rust-godot-embedded-installed-wip') -or
+    $env:GITHUB_REF -cnotin @('refs/heads/rust-godot-installed-picker-wip', 'refs/heads/rust-godot-embedded-installed-wip', 'refs/heads/rust-shared-win32-abi-wip') -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP) { throw 'Incorrect qualification lane.' }
 Add-Type -TypeDefinition @'

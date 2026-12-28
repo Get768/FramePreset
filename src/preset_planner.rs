@@ -136,15 +136,7 @@ fn preview_with(game: &GameCandidate, preset: Preset,
 #[cfg(windows)]
 fn local_app_data() -> Result<PathBuf, PreviewError> {
     use std::{ffi::c_void, os::windows::ffi::OsStringExt, ptr};
-    #[repr(C)]
-    struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
-    const LOCAL_APP_DATA: Guid = Guid {
-        a: 0xf1b32785, b: 0x6fba, c: 0x4fcf, d: [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91],
-    };
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHGetKnownFolderPath(folder: *const Guid, flags: u32, user: isize, out: *mut *mut u16) -> i32;
-    }
+    use crate::windows_abi::{LOCAL_APP_DATA, SHGetKnownFolderPath};
     #[link(name = "ole32")]
     extern "system" {
         fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
@@ -163,7 +155,7 @@ fn local_app_data() -> Result<PathBuf, PreviewError> {
     let mut allocation = TaskMem(ptr::null_mut());
     // Current user, no creation; let our own local-path policy check existence,
     // instead of allowing the shell to probe a potentially redirected folder.
-    let result = unsafe { SHGetKnownFolderPath(&LOCAL_APP_DATA, 0x4000, 0, &mut allocation.0) };
+    let result = unsafe { SHGetKnownFolderPath(&LOCAL_APP_DATA, 0x4000, ptr::null_mut(), &mut allocation.0) };
     if result < 0 || allocation.0.is_null() { return Err(unavailable); }
     let mut units = Vec::new();
     for index in 0..4096 {

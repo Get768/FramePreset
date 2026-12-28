@@ -1,5 +1,6 @@
 //! Native CSV intake and explicit, no-overwrite text export.
-use super::{ffi::{Handle,HWND,FILETIME,CloseHandle},utf16};
+use crate::windows_abi::{FileInfo, GetFileInformationByHandle};
+use super::{ffi::{Handle,HWND,CloseHandle},utf16};
 use crate::{csv_model::{local_csv_parts,local_summary_parts}, frame_analysis::{self,Snapshot}};
 use std::{fs,io::{self,Read,Write},mem::{offset_of,size_of,zeroed},path::PathBuf,ptr::null_mut,
           sync::atomic::{AtomicU64,Ordering},time::{SystemTime,UNIX_EPOCH}};
@@ -11,11 +12,6 @@ struct OpenDialog {
     file_title:*mut u16, file_title_max:u32, initial:*const u16, title:*const u16,
     flags:u32, file_offset:u16, extension_offset:u16, default_ext:*const u16, data:isize,
     hook:Handle, name:*const u16, reserved:Handle, reserved_flags:u32, ex_flags:u32,
-}
-#[repr(C)]
-struct FileInfo {
-    attrs:u32, created:FILETIME, accessed:FILETIME, written:FILETIME, volume:u32,
-    size_hi:u32,size_lo:u32,links:u32,index_hi:u32,index_lo:u32,
 }
 const _: [();152]=[();size_of::<OpenDialog>()];
 const _: [();52]=[();size_of::<FileInfo>()];
@@ -32,7 +28,6 @@ extern "system" {
     fn GetDriveTypeW(root:*const u16)->u32;
     fn CreateFileW(path:*const u16,access:u32,share:u32,security:Handle,disposition:u32,flags:u32,template:Handle)->Handle;
     fn GetFileType(file:Handle)->u32;
-    fn GetFileInformationByHandle(file:Handle,info:*mut FileInfo)->i32;
     fn ReadFile(file:Handle,buffer:Handle,len:u32,used:*mut u32,overlapped:Handle)->i32;
     fn WriteFile(file:Handle,buf:*const std::ffi::c_void,size:u32,written:*mut u32,overlapped:Handle)->i32;
     fn FlushFileBuffers(file:Handle)->i32;

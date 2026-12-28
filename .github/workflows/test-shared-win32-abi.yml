@@ -1,0 +1,26 @@
+name: Qualify shared Win32 file and profile declarations
+on:
+  push:
+    branches: [rust-shared-win32-abi-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-shared-win32-abi-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build and verify installed picker, CSV and preferences
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne '8b4bc0fa76b8083258feb609905cf3dadff6f1d7') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-shared-win32-abi.yml,src/main.rs,src/native/csv_file.rs,src/native/preferences.rs,src/preset_planner.rs,src/steam_discovery.rs,src/windows_abi.rs,tools/windows/build-native-rust.ps1,tools/windows/test-resealed-installed-game-picker.ps1') { throw 'Unexpected qualification change scope' }
+          ./tools/windows/build-native-rust.ps1
+          ./tools/windows/test-resealed-installed-game-picker.ps1

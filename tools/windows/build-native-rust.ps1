@@ -149,9 +149,10 @@ function Invoke-OfflineCsvSmoke([string]$App, $Proof, $Fixture, [string]$Directo
 
 function Confirm-ReviewedCsvExportSources([string]$Repository) {
     $expected = [ordered]@{
-        'src/main.rs'='813906720f69528e55541dc9bbe9676449a7a8132566281797b7425f20fa9b7a'
+        'src/main.rs'='cf4c951b5ff3160fa22413e78ec8124e354bfc1843506893fbe8444f8d0a6e3f'
+        'src/windows_abi.rs'='c33ba1d55d69f2c416e4f50316d5faea9d0fbccedf482c243b569746547b637e'
         'src/csv_model.rs'='1f01dc917c94dd4133670b25f4b296dd58a6a3b7b56bd3d3012fddcdf749818d'
-        'src/native/csv_file.rs'='a3857db291b78e30776d6a25c647ad8c7b06ec805c0fb353a919a56f87969a99'
+        'src/native/csv_file.rs'='11cdd3212ac61c867cd62e4a643276dd457eb9088e9bd17774a1a12554bbb9a3'
         'src/native/csv_ui.rs'='a71d7b28d44e47c5439777b72ca2451478e6df8c4f14812b7f8cd1c17ee3d58f'
         'src/native/mod.rs'='2ebae3e6939ea9e285887375a0a3251c2f054482809231bff3f7b1e3dff48e62'
     }
@@ -297,14 +298,14 @@ function Invoke-PresetPreviewSmoke([string]$App,[string]$Directory,[ValidateSet(
 }
 
 function Confirm-ReviewedPreferenceTestSource([string]$Source) {
-    $expected='bd46f7658eacfd59c1751208dae9de9f8a525d26bc75919c142f49f2c5a409d8'
+    $expected='e2ba07e1de507207491e0a320813cfa7fe6a49d95ae85cd0f24fe76a6ed2f7ef'
     $item=Get-Item -LiteralPath $Source
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $item.Length -lt 15582 -or $item.Length -gt 15904) { throw 'Unexpected preference test source type or size.' }
+        $item.Length -lt 15134 -or $item.Length -gt 15444) { throw 'Unexpected preference test source type or size.' }
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $bytes=$utf8.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Source)).Replace("`r`n","`n"))
     $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-    if ($bytes.Length -ne 15582 -or $sha -ne $expected) { throw 'The reviewed native preference fixture changed.' }
+    if ($bytes.Length -ne 15134 -or $sha -ne $expected) { throw 'The reviewed native preference fixture changed.' }
     return $sha
 }
 function Assert-PreferenceTestProof([string]$Stdout,[string]$TestName) {
@@ -363,7 +364,7 @@ try {
     $env:RUSTUP_HOME = Join-Path $work 'rustup'; $env:CARGO_HOME = Join-Path $work 'cargo'
     $env:CARGO_TARGET_DIR = Join-Path $work 'cargo output'
     $env:RUSTUP_DIST_SERVER = 'https://static.rust-lang.org'; $env:RUSTUP_UPDATE_ROOT = 'https://static.rust-lang.org/rustup'
-    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    $env:RUSTFLAGS = '-C target-feature=+crt-static -Dclashing_extern_declarations'
     Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
     Invoke-Checked $rustup @('toolchain','install',$pin,'--profile','minimal','--no-self-update')
     $ver = (Invoke-Checked $rustup @('run',$pin,'rustc','--version','--verbose')) -join "`n"
