@@ -1,0 +1,17 @@
+name: Verify bounded read-only metadata hints for embedded Godot exports
+on:
+  push:
+    branches: [rust-godot-embedded-metadata-wip]
+permissions:
+  contents: read
+jobs:
+  standalone:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-godot-embedded-metadata-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --offline standalone_unity_tests
+      - run: cargo test --locked --offline steam_discovery::tests

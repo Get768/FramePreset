@@ -422,24 +422,48 @@ pub fn standalone_unity_monitor_hint(exe: &Path) -> bool {
         && checked(&boot, Node::File).is_ok_and(|m| (1..=64 * 1024).contains(&m.len()))
 }
 
-/// Read-only hint for an explicitly selected Windows executable with a separate,
-/// same-name Godot pack. Reads only the leading format identifiers; never
-/// reads the directory or assets, opens embedded packs, or grants write access.
-/// See https://docs.godotengine.org/en/stable/tutorials/ui/creating_applications.html
-/// and https://github.com/godotengine/godot/blob/master/core/io/file_access_pack.cpp.
-pub fn standalone_godot_monitor_hint(exe: &Path) -> bool {
-    let Some(name) = exe.file_name().and_then(OsStr::to_str) else { return false };
-    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
-    let Some(root) = exe.parent().filter(|p| is_selected_root(p)) else { return false };
-    if !ext.eq_ignore_ascii_case("exe") || !leaf(stem) ||
-        read_windows_image_header(exe, true, false).is_err() { return false; }
-    let Ok(mut pack) = open_checked_file(&root.join(format!("{stem}.pck"))) else { return false };
-    if !single_link(&pack).unwrap_or(false) || !pack.metadata().is_ok_and(|m| m.len() >= 88) { return false; }
-    let mut prefix = [0u8; 12];
-    if pack.read_exact(&mut prefix).is_err() || &prefix[..4] != b"GDPC" { return false; }
-    let format = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
-    let major = u32::from_le_bytes(prefix[8..12].try_into().unwrap());
-    matches!((format,major), (1,3) | (2..=3,4))
+fn godot_prefix(file:&mut File)->bool {
+    let mut prefix=[0u8;12];
+    if file.read_exact(&mut prefix).is_err() || &prefix[..4]!=b"GDPC" {return false;}
+    let format=u32::from_le_bytes(prefix[4..8].try_into().unwrap());
+    let major=u32::from_le_bytes(prefix[8..12].try_into().unwrap());
+    matches!((format,major),(1,3)|(2..=3,4))
+}
+
+fn godot_embedded_footer(file:&mut File,header_end:u64)->io::Result<bool>{
+    // Check only the documented Godot EOF footer and its pointed-to prefix.
+    // PE-section-only or post-signed layouts without this footer remain unknown.
+    let len=file.metadata()?.len();
+    let Some(footer)=len.checked_sub(12) else{return Ok(false);};
+    if footer<header_end{return Ok(false);}
+    file.seek(SeekFrom::Start(footer))?;
+    let mut tail=[0u8;12];
+    file.read_exact(&mut tail)?;
+    if &tail[8..]!=b"GDPC"{return Ok(false);}
+    let pack_bytes=u64::from_le_bytes(tail[..8].try_into().unwrap());
+    let Some(start)=footer.checked_sub(pack_bytes) else{return Ok(false);};
+    if pack_bytes<88||start<header_end{return Ok(false);}
+    file.seek(SeekFrom::Start(start))?;
+    Ok(godot_prefix(file))
+}
+
+/// Read-only hint for a selected Windows executable with a separate same-name
+/// Godot pack or the recognized EOF-embedded layout. Only header identifiers
+/// are read; this never opens the pack index, launches a process or grants edits.
+/// Format reference: https://github.com/godotengine/godot/blob/4.3-stable/core/io/file_access_pack.cpp
+pub fn standalone_godot_monitor_hint(exe:&Path)->bool{
+    let Some(name)=exe.file_name().and_then(OsStr::to_str) else{return false;};
+    let Some((stem,ext))=name.rsplit_once('.') else{return false;};
+    let Some(root)=exe.parent().filter(|p|is_selected_root(p)) else{return false;};
+    if !ext.eq_ignore_ascii_case("exe")||!leaf(stem){return false;}
+    let Ok(mut image)=open_checked_file(exe) else{return false;};
+    if !single_link(&image).unwrap_or(false){return false;}
+    let Ok(header_end)=read_image_header(&mut image,true,false) else{return false;};
+    if let Ok(mut separate)=open_checked_file(&root.join(format!("{stem}.pck"))){
+        if single_link(&separate).unwrap_or(false)&&separate.metadata().is_ok_and(|m|m.len()>=88)
+            &&godot_prefix(&mut separate){return true;}
+    }
+    godot_embedded_footer(&mut image,header_end).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -491,6 +515,52 @@ mod standalone_unity_tests {
     }
 
     #[test]
+    fn godot_embedded_footer_is_bounded_and_read_only() {
+        let root=std::env::temp_dir().join(format!("FramePreset embedded 東京 {}",std::process::id()));
+        fs::create_dir(&root).expect("unique test directory");
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let exe=root.join("Embedded 遊戲.exe");
+        let fixture=|size:u64,format:u32,major:u32,magic:[u8;4],machine:u16,dll:bool|{
+            let mut out=header(dll,machine);
+            let start=out.len();
+            out.resize(start+100,0);
+            out[start..start+4].copy_from_slice(b"GDPC");
+            out[start+4..start+8].copy_from_slice(&format.to_le_bytes());
+            out[start+8..start+12].copy_from_slice(&major.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&magic);
+            out
+        };
+        let good=fixture(100,2,4,*b"GDPC",0x8664,false);
+        for (contents,accept) in [
+            (good.clone(),true),(fixture(100,1,3,*b"GDPC",0x8664,false),true),
+            (fixture(100,3,4,*b"GDPC",0x8664,false),true),
+            (fixture(u64::MAX,2,4,*b"GDPC",0x8664,false),false),
+            (fixture(101,2,4,*b"GDPC",0x8664,false),false),
+            (fixture(99,2,4,*b"GDPC",0x8664,false),false),
+            (fixture(12,2,4,*b"GDPC",0x8664,false),false),
+            (fixture(100,1,4,*b"GDPC",0x8664,false),false),
+            (fixture(100,2,4,*b"FAKE",0x8664,false),false),
+            (fixture(100,2,4,*b"GDPC",0xaa64,false),false),
+            (fixture(100,2,4,*b"GDPC",0x8664,true),false),
+            (good[..good.len()-1].to_vec(),false),
+        ] {
+            fs::write(&exe,&contents).unwrap();
+            let stamp=fs::metadata(&exe).unwrap().modified().unwrap();
+            assert_eq!(standalone_godot_monitor_hint(&exe),accept);
+            assert_eq!(fs::read(&exe).unwrap(),contents);
+            assert_eq!(fs::metadata(&exe).unwrap().modified().unwrap(),stamp);
+        }
+        let linked=root.join("Hard link.exe");
+        fs::write(&exe,&good).unwrap();
+        fs::hard_link(&exe,&linked).unwrap();
+        assert!(!standalone_godot_monitor_hint(&linked));
+        assert!(!standalone_godot_monitor_hint(&exe));
+    }
+
+    #[test]
     fn exact_selected_unity_triplet_is_read_only() {
         let root = std::env::temp_dir().join(format!(
             "FramePreset Unity 遊戲 {}", std::process::id()));
@@ -538,6 +608,10 @@ fn read_windows_image_header(path: &Path, x64_required: bool, expect_dll: bool) 
     if !single_link(&file)? {
         return Err(invalid("multiply linked executable"));
     }
+    read_image_header(&mut file,x64_required,expect_dll).map(|_|())
+}
+
+fn read_image_header(file: &mut File,x64_required:bool,expect_dll:bool)->io::Result<u64>{
     // A small DOS/COFF sanity check, not a loader, hash allowlist or signature verifier.
     // Read at most 90 header bytes at the already-verified fixed game path.
     let mut dos = [0u8; 64];
@@ -557,7 +631,7 @@ fn read_windows_image_header(path: &Path, x64_required: bool, expect_dll: bool) 
     {
         return Err(invalid("not a supported Windows executable header"));
     }
-    Ok(())
+    Ok(pe+26)
 }
 
 #[cfg(unix)]
