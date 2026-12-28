@@ -243,6 +243,33 @@ try {
     if ($writtenHash -cne '8F6660B9C623C67730139B331D296A3C04E4AF6E768BEDA8933D0C37D5A54B3E') {
         throw 'Installed report did not match the reviewed release-mode text bytes.'
     }
+    if ($env:GITHUB_REF -ceq 'refs/heads/rust-installed-csv-format-help-wip') {
+        $filter=[PickerProbe]::GetDlgItem($main,106)
+        if (-not [PickerProbe]::Own($filter,[uint32]$p.Id) -or -not [PickerProbe]::SetVerify($filter,'42')) { throw 'Could not set the prior recording PID.' }
+        Click $main 103
+        $cancelOpen=Dialog
+        Click $cancelOpen 2
+        [void](Await { -not [PickerProbe]::IsWindow($cancelOpen) } 'open cancellation')
+        Click $main 105
+        [void](Await { OwnedButton $main 116 } 'prior PID still has recording samples')
+        $second=Join-Path $docs 'Recording with a different process.csv'
+        $report=Join-Path $docs 'Different process summary.txt'
+        $data=[IO.File]::ReadAllText($record) -replace '(?m)^42,','84,'
+        [IO.File]::WriteAllText($second,$data,[Text.UTF8Encoding]::new($false))
+        $secondHash=(Get-FileHash -LiteralPath $second).Hash
+        Click $main 103
+        Submit (Dialog) $second
+        Click $main 116
+        Submit (Dialog) $report -isSave
+        [void](Await { Test-Path -LiteralPath $report -PathType Leaf } 'report for new recording')
+        if ([IO.File]::ReadAllText($report) -notmatch '(?m)^Process ID: 84\r?$' -or
+            (Get-FileHash -LiteralPath $second).Hash -cne $secondHash -or
+            (Get-FileHash -LiteralPath $record).Hash -cne $hash -or
+            (Get-FileHash -LiteralPath $out).Hash -cne $writtenHash) {
+            throw 'The new recording inherited a stale PID or an existing file changed.'
+        }
+        Write-Output 'FRAMEPRESET_INSTALLED_CSV_PID_SCOPE_PASS old_pid=42 new_pid=84 cancel_keeps_recording=yes inputs_unchanged=yes'
+    }
     if (-not [PickerProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) -or -not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Dashboard failed to close normally.' }
 } finally {
     if ($null -ne $p -and -not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }

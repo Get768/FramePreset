@@ -100,8 +100,8 @@ fn error_text(kind:&LoadError)->&'static str {
                                                     "В записи несколько процессов. Введите PID и нажмите «Выбрать PID»."),
         LoadError::Parser(Error::InvalidPid)=>tr("Enter a positive process ID or leave it blank.",
                                                  "Введите положительный PID или оставьте поле пустым."),
-        LoadError::Parser(Error::InvalidHeader)=>tr("PresentMon CSV required. Use --v1_metrics.",
-                                                    "Нужен CSV PresentMon. Укажите --v1_metrics."),
+        LoadError::Parser(Error::InvalidHeader)=>tr("Expected a PresentMon CSV with v1 metrics.",
+                                                    "Нужен CSV от PresentMon с метриками v1."),
         LoadError::Parser(Error::NoValidIntervals)=>tr("No valid frame intervals for the selected process.",
                                                        "Для выбранного процесса нет подходящих интервалов кадра."),
         LoadError::Parser(_)=>tr("Unsupported or damaged CSV recording.","Формат CSV не поддерживается или файл повреждён."),
@@ -159,6 +159,14 @@ pub unsafe fn command(w:HWND,command:u16){
         csv_file::pick(w,tr("Open a PresentMon CSV","Открыть CSV от PresentMon"))
     };
     match selected {
+        Ok(Some(file)) if command!=RETRY=>{
+            // A PID is scoped to the current recording. Cancel leaves it
+            // untouched; choosing another file always starts unfiltered.
+            if let Some(handle)=with(|s|s.csv.controls.map(|c|c.pid)).flatten(){
+                SetWindowTextW(handle,utf16("").as_ptr());
+            }
+            start(w,file,None,false);
+        },
         Ok(Some(file))=>match pid(){
             Ok(filter)=>start(w,file,filter,false),
             Err(error)=>{
@@ -286,7 +294,12 @@ pub unsafe fn paint(w:HWND,dc:HDC){
     card(dc,content,d,p::PANEL,12);
     match data {
         None=>text(dc,Rect::new(x+10,y+185,width-20,28),d,tr("Reading local CSV…","Чтение локального CSV…"),15,false,p::MUTED,false),
-        Some(Err(error))=>text(dc,Rect::new(x+10,y+185,width-20,31),d,error_text(&error),14,false,p::ERROR,false),
+        Some(Err(error))=>{
+            text(dc,Rect::new(x+10,y+185,width-20,31),d,error_text(&error),14,false,p::ERROR,false);
+            if matches!(error,LoadError::Parser(Error::InvalidHeader)) {
+                text(dc,Rect::new(x+10,y+219,width-20,24),d,"--v1_metrics",14,false,p::SUBTLE,false);
+            }
+        },
         Some(Ok(s))=>{
             let labels=[("FPS",s.fps),(tr("Average","Средний"),s.avg_fps),("1% low",s.low_1),("0.1% low",s.low_01)];
             for (i,(caption,n)) in labels.into_iter().enumerate() {
