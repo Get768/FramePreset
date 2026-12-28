@@ -4,6 +4,10 @@ Choose **Open CSV…** and select a local PresentMon v1 export. The dashboard's 
 
 If the file contains several PIDs, supply the PID to analyze and choose **Apply PID**. A recording is never sent anywhere or used as live FPS. The file stays unchanged. FramePreset refuses network paths, redirects, Windows device names, files still open for writing, and files over 64 MiB. An offline CSV reports the rate of calls to Present, not the number of images actually displayed by your monitor.
 
+The importer accepts UTF-8 and UTF-16 with a byte-order mark. It can also read
+UTF-16 without a mark when the recording starts with a recognizable ASCII
+column header. The per-line limit counts characters, not the ending CR or LF.
+
 For a side-by-side comparison of two single-stream recordings, use [Compare recordings](COMPARE.md).
 
 ## Saving a summary

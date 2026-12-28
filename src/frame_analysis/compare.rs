@@ -58,7 +58,6 @@ pub fn analyze(reader:impl Read)->Result<Run,Reject>{
         let Some(line)=lines.line()? else{break;};
         if row_number>=MAX_ROWS{return Err(Reject::InvalidTrace);}
         if line.trim().is_empty(){continue;}
-        if line.chars().count()>super::MAX_LINE_CHARS{return Err(Reject::InvalidTrace);}
         let row=parse_record(&line)?;
         let Some((cols,app_col,runtime_col))=&header else{
             let cols=Header::decode(&row)?;
@@ -145,6 +144,15 @@ mod tests{
     const BEFORE:&str=include_str!("../../examples/synthetic-compare-before.csv");
     const AFTER:&str=include_str!("../../examples/synthetic-compare-after.csv");
     fn run(s:&str)->Result<Run,Reject>{analyze(s.as_bytes())}
+    #[test]fn compares_big_endian_recording_without_bom() {
+        let be: Vec<u8> = BEFORE.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let same = pair(analyze(be.as_slice()).unwrap(), run(BEFORE).unwrap()).unwrap();
+        assert_eq!(same.before.samples, same.after.samples);
+        assert_eq!(same.before.present_rate, same.after.present_rate);
+        let oversized = format!("{BEFORE}{}", "\u{3000}".repeat(super::super::MAX_LINE_CHARS + 1));
+        assert!(matches!(run(&oversized), Err(Reject::InvalidTrace)));
+    }
+
 
     #[test]fn compares_equal_elapsed_slices_at_different_timestamps_and_pids(){assert!(self_test());}
     #[test]fn second_process_or_chain_is_never_silently_discarded(){

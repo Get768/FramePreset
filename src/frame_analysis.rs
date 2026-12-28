@@ -132,9 +132,7 @@ impl FrameAnalyzer {
             || self.receipt_time.is_some_and(|last| receipt_time_seconds < last) {
             return Err(Error::InvalidReceiptTime);
         }
-        if line.len() > MAX_LINE_CHARS * 4 || line.chars().count() > MAX_LINE_CHARS {
-            return Err(Error::LimitLine);
-        }
+        ensure_line_limit(line)?;
         if line.trim().is_empty() { return Ok(()); }
         self.receipt_time = Some(receipt_time_seconds);
         let row = parse_record(line.trim_start_matches('\u{feff}'))?;
@@ -246,11 +244,23 @@ fn number(s: &str, low: f64, high: f64) -> Option<f64> {
     s.parse::<f64>().ok().filter(|x| x.is_finite() && (low..=high).contains(x))
 }
 
+fn without_record_ending(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+fn ensure_line_limit(line: &str) -> Result<(), Error> {
+    let content = without_record_ending(line);
+    if content.len() > MAX_LINE_CHARS * 4 || content.chars().count() > MAX_LINE_CHARS {
+        return Err(Error::LimitLine);
+    }
+    Ok(())
+}
+
 fn parse_record(line: &str) -> Result<Vec<String>, Error> {
     #[derive(PartialEq)]
     enum Mode { Start, Bare, Quote, AfterQuote }
-    let line = line.strip_suffix('\n').unwrap_or(line);
-    let line = line.strip_suffix('\r').unwrap_or(line);
+    let line = without_record_ending(line);
     let mut mode = Mode::Start;
     let mut out = Vec::new();
     let mut current = String::new();
@@ -299,6 +309,7 @@ impl<R: Read> Lines<R> {
             [0xff, 0xfe, ..] => (Encoding::Utf16Le, 2),
             [0xfe, 0xff, ..] => (Encoding::Utf16Be, 2),
             [0xef, 0xbb, 0xbf, ..] => (Encoding::Utf8, 3),
+            [0, a, 0, b] if a.is_ascii_graphic() && b.is_ascii_graphic() => (Encoding::Utf16Be, 0),
             [_, 0, ..] => (Encoding::Utf16Le, 0),
             _ => (Encoding::Utf8, 0),
         };
@@ -342,7 +353,8 @@ impl<R: Read> Lines<R> {
         let max_units = if matches!(self.encoding, Encoding::Utf8) { 4 } else { 2 } * MAX_LINE_CHARS;
         while let Some(c) = self.unit()? {
             units.push(c);
-            if units.len() > max_units { return Err(Error::LimitLine); }
+            // Reserve room for CRLF without relaxing the record-content limit.
+            if units.len() > max_units + 2 { return Err(Error::LimitLine); }
             if c == 10 { break; }
             if c == 13 {
                 match self.unit()? {
@@ -353,10 +365,12 @@ impl<R: Read> Lines<R> {
             }
         }
         if units.is_empty() { return Ok(None); }
-        Ok(Some(match self.encoding {
+        let line = match self.encoding {
             Encoding::Utf8 => String::from_utf8_lossy(&units.into_iter().map(|u| u as u8).collect::<Vec<_>>()).into_owned(),
             Encoding::Utf16Le | Encoding::Utf16Be => String::from_utf16_lossy(&units),
-        }))
+        };
+        ensure_line_limit(&line)?;
+        Ok(Some(line))
     }
 }
 
@@ -493,14 +507,32 @@ mod tests {
     fn byte_encodings_bom_unicode_and_all_line_endings() {
         let text=format!("{}\r{}",HEADER.trim_end(),row(42,"0x10",0,16));
         let mut utf8=vec![0xef,0xbb,0xbf];utf8.extend_from_slice(text.as_bytes());
-        let mut le_bom=vec![0xff,0xfe]; let mut be_bom=vec![0xfe,0xff]; let mut le=Vec::new();
+        let mut le_bom=vec![0xff,0xfe]; let mut be_bom=vec![0xfe,0xff]; let mut le=Vec::new(); let mut be=Vec::new();
         for code in text.encode_utf16() {
-            le_bom.extend(code.to_le_bytes()); be_bom.extend(code.to_be_bytes()); le.extend(code.to_le_bytes());
+            le_bom.extend(code.to_le_bytes()); be_bom.extend(code.to_be_bytes()); le.extend(code.to_le_bytes()); be.extend(code.to_be_bytes());
         }
-        for bytes in [text.as_bytes(),&utf8,&le_bom,&be_bom,&le] {
+        for bytes in [text.as_bytes(),&utf8,&le_bom,&be_bom,&le,&be] {
             let s=analyze_csv(bytes,None).unwrap();
             assert_eq!((s.fps,s.render_latency_ms),(Some(62.5),Some(5.)));
         }
+    }
+
+    #[test]
+    fn exact_record_limit_excludes_line_endings_in_both_paths() {
+        for suffix in ["", "\r", "\n", "\r\n"] {
+            let at_limit = format!("{}{}", "😀".repeat(MAX_LINE_CHARS), suffix);
+            let above = format!("{}{}", "😀".repeat(MAX_LINE_CHARS + 1), suffix);
+            assert!(ensure_line_limit(&at_limit).is_ok());
+            let mut reader = Lines::new(at_limit.as_bytes()).unwrap();
+            assert_eq!(reader.line().unwrap().as_deref(), Some(at_limit.as_str()));
+            assert!(reader.line().unwrap().is_none());
+            assert!(matches!(Lines::new(above.as_bytes()).unwrap().line(), Err(Error::LimitLine)));
+        }
+        let long_blank = "\u{3000}".repeat(MAX_LINE_CHARS + 1);
+        let mut f = FrameAnalyzer::new(None).unwrap();
+        assert!(matches!(f.ingest_line(&long_blank, 0.), Err(Error::LimitLine)));
+        let fixture=format!("{HEADER}{}{long_blank}", row(42, "0x1", 0, 10));
+        assert!(matches!(analyze_csv(fixture.as_bytes(), None), Err(Error::LimitLine)));
     }
 
     #[test]
