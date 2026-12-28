@@ -9,7 +9,17 @@ The Rust preview has a working dashboard and system-only external overlay. Do no
 | Profiles and backups | Explicit read-only Frostpunk 2 Steam preview with exact proposed scalar values; no Apply or Restore action | Preserve existing verification, port other game adapters only after review, verify immutable backup validation, conflict detection and restartable rollback before enabling any writes |
 | Localization | Ten catalogs for dashboard, HUD and recording controls; runtime switch with a separate saved locale | Localize future tools and verify wide/CJK layouts on Windows |
 | Inventory and discovery | CPU/RAM plus an opt-in, read-only Steam inventory | Verify Steam client/library discovery on Windows; additional launchers, config inspectors and verified sensors remain separate |
-| Packaging | Buildable standalone source | Run clean Windows installer/uninstaller checks; do not overwrite existing user backups or state |
+| Packaging | Hosted Windows native build, per-user install and removal verified for a test commit | Repeat on an initialized standard Windows account; do not overwrite existing user backups or state |
+
+## What the hosted result proves
+
+The [native CSV qualification run](https://github.com/Get768/FramePreset/actions/runs/52379567264) built the exact 0.1.7 development candidate, installed and removed it in the hosted x64 runner, and exercised its installed CSV route with two files derived from the same synthetic recording. BOM-less UTF-16BE loaded; the copy cut mid-code-unit was refused. Both fixture hashes stayed unchanged. The run did not publish the installer, use the modal picker for these two checks, or measure live FPS. The hosted runner is not evidence that setup works on an initialized standard Windows account.
+
+## Remaining release acceptance
+
+1. **Standard account.** On a separate initialized Windows x64 account that is not in the local Administrators group, use the exact candidate installer and record its hash. Confirm there is no elevation request, the application and shortcut work for that account, and uninstall removes only the candidate. Verify pre-existing preference and backup canaries are unchanged. A medium-integrity token under an admin account is not a substitute.
+2. **Real game profile.** Use a disposable copy of a supported non-Frostpunk game and a documented, game-owned graphics configuration. Preview the changes, record the starting hash, apply only the approved settings, launch normally and check that the game actually consumed them. Close the game, restore and verify the original bytes. Also verify that an unrelated game or a foreign edit between apply and restore is preserved, rather than overwritten. Synthetic files and detection-only checks do not qualify this gate.
+3. **Live overlay and capture.** If the release offers live game frame data, test with a supported capture provider and the approved game's foreground process. Confirm that game changes, closing the game and stale capture do not leave old FPS visible. Distinguish Present intervals from displayed-frame metrics. If only system metrics are supported, label the HUD accordingly. Do not infer a frame-rate improvement from the installer, synthetic recording, or HUD presence.
 
 ## Apples-to-apples benchmark
 
