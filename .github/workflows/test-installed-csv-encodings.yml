@@ -1,0 +1,36 @@
+name: Qualify installed CSV encoding controls
+on:
+  push:
+    branches: [rust-csv-encoding-wip]
+    paths: ['.github/workflows/test-installed-csv-encodings.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-csv-encoding-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check native package import and removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -cne '560c55b777a8b079d730ae0b794d6eaf0da01ed5') { throw 'Unexpected parent' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-installed-csv-encodings.yml') { throw 'Unexpected qualification change scope' }
+          ./tools/windows/build-native-rust.ps1
+          $r = Get-Content -LiteralPath 'dist/rust-windows-x64/build-receipt.json' -Raw | ConvertFrom-Json
+          $v = $r.offlineCsvAcceptance.installedEncodingControls
+          if ($r.sourceCommit -cne $env:GITHUB_SHA -or $r.offlineCsvAcceptance.status -cne 'passed' -or
+              $r.uninstallRemovedApplication -ne $true -or $r.liveCaptureTested -ne $false -or
+              $v.bomlessUtf16Be.exitCode -ne 0 -or $v.truncatedUtf16Be.exitCode -ne 3 -or
+              $v.bomlessUtf16Be.fixtureSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $v.truncatedUtf16Be.fixtureSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $v.bomlessUtf16Be.fixtureSha256 -ceq $v.truncatedUtf16Be.fixtureSha256) {
+            throw 'Unexpected installed CSV encoding receipt'
+          }
+          Write-Output 'FRAMEPRESET_INSTALLED_CSV_ENCODINGS_PASS valid=accepted truncated=refused inputs=unchanged uninstall=passed live=not_tested'
