@@ -18,8 +18,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD^).Trim() -ne 'f068e7e56b52dd846925c0ed1f5e936a28c75624') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD^).Trim() -ne '8c0ca0f0bce074c12f9cab6d3c3592a9a9da27d1') { throw 'Unexpected parent' }
           $paths = @(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-installed-csv-format-help.yml,tools/windows/test-installed-csv-no-overwrite.ps1') { throw 'Unexpected change scope' }
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-installed-csv-format-help.yml,src/native/csv_ui.rs,tools/windows/build-native-rust.ps1,tools/windows/test-installed-csv-no-overwrite.ps1') { throw 'Unexpected change scope' }
           ./tools/windows/build-native-rust.ps1
           ./tools/windows/test-installed-csv-no-overwrite.ps1

@@ -272,6 +272,30 @@ try {
             throw 'The new recording inherited a stale PID or an existing file changed.'
         }
         Write-Output 'FRAMEPRESET_INSTALLED_CSV_PID_SCOPE_PASS old_pid=42 new_pid=84 cancel_keeps_recording=yes inputs_unchanged=yes'
+        $mixed=Join-Path $docs 'Recording with two processes.csv'
+        $filteredReport=Join-Path $docs 'Selected process summary.txt'
+        $firstLines=[IO.File]::ReadAllLines($record)
+        $nextLines=[IO.File]::ReadAllLines($second)
+        [IO.File]::WriteAllLines($mixed,[string[]]($firstLines + $nextLines[1..($nextLines.Count-1)]),[Text.UTF8Encoding]::new($false))
+        $mixedHash=(Get-FileHash -LiteralPath $mixed).Hash
+        Write-Output 'Opening a recording with two processes.'
+        Click $main 103
+        Submit (Dialog) $mixed
+        [void](Await {
+            [PickerProbe]::ReadOwnedText($filter,[uint32]$p.Id) -ceq '' -and
+            (OwnedButton $main 105) -and -not (OwnedButton $main 116)
+        } 'ambiguous recording without an eligible report')
+        if (-not [PickerProbe]::SetVerify($filter,'84')) { throw 'Could not enter the desired process.' }
+        Click $main 105
+        Click $main 116
+        Submit (Dialog) $filteredReport -isSave
+        [void](Await { Test-Path -LiteralPath $filteredReport -PathType Leaf } 'chosen process report')
+        $filteredHash=(Get-FileHash -LiteralPath $filteredReport).Hash
+        if ($filteredHash -cne (Get-FileHash -LiteralPath $report).Hash -or
+            (Get-FileHash -LiteralPath $mixed).Hash -cne $mixedHash) {
+            throw 'The mixed recording did not export the same result as its selected process alone.'
+        }
+        Write-Output 'FRAMEPRESET_INSTALLED_CSV_EXPLICIT_PID_PASS mixed_requires_selection=yes selected=84 report_exact=yes input_unchanged=yes'
     }
     if (-not [PickerProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) -or -not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Dashboard failed to close normally.' }
 } finally {
