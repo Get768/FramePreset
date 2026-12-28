@@ -1,0 +1,26 @@
+name: Qualify installer in a separate standard account
+on:
+  push:
+    branches: [rust-distinct-standard-account-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-distinct-standard-account-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact Windows installer under a disposable standard account
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -ne 'd5295fe61d459f1918d6b492cdaa6a2c3372183a') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if (($paths -join ',') -cne '.github/workflows/test-distinct-standard-account.yml,tools/windows/test-distinct-standard-account.ps1') { throw 'Unexpected qualification change scope' }
+          ./tools/windows/build-native-rust.ps1
+          ./tools/windows/test-distinct-standard-account.ps1
