@@ -154,6 +154,17 @@ mod tests{
     }
 
 
+    #[test]fn damaged_unused_column_does_not_produce_comparison_metrics() {
+        let control = BEFORE.lines().enumerate().map(|(i, row)| {
+            if i == 0 { format!("{row},Notes\n") } else { format!("{row},ok\n") }
+        }).collect::<String>();
+        assert!(run(&control).is_ok());
+        let target = control.find(",ok").unwrap() + 1;
+        let mut bad = control.into_bytes();
+        bad[target] = 0xff;
+        assert!(matches!(analyze(bad.as_slice()), Err(Reject::InvalidTrace)));
+    }
+
     #[test]fn compares_equal_elapsed_slices_at_different_timestamps_and_pids(){assert!(self_test());}
     #[test]fn second_process_or_chain_is_never_silently_discarded(){
         for extra in ["SyntheticDemo.exe,99,0x4,DXGI,11.0,100\n","SyntheticDemo.exe,17,0x9,DXGI,11.0,100\n"]{

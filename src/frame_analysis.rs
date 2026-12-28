@@ -340,7 +340,7 @@ impl<R: Read> Lines<R> {
         if let Some(unit) = self.pending.take() { return Ok(Some(unit)); }
         let Some(first) = self.byte()? else { return Ok(None); };
         if matches!(self.encoding, Encoding::Utf8) { return Ok(Some(first as u16)); }
-        let Some(second) = self.byte()? else { return Ok(Some(0xfffd)); };
+        let second = self.byte()?.ok_or(Error::InvalidRecord)?;
         Ok(Some(match self.encoding {
             Encoding::Utf16Le => u16::from_le_bytes([first, second]),
             Encoding::Utf16Be => u16::from_be_bytes([first, second]),
@@ -366,8 +366,10 @@ impl<R: Read> Lines<R> {
         }
         if units.is_empty() { return Ok(None); }
         let line = match self.encoding {
-            Encoding::Utf8 => String::from_utf8_lossy(&units.into_iter().map(|u| u as u8).collect::<Vec<_>>()).into_owned(),
-            Encoding::Utf16Le | Encoding::Utf16Be => String::from_utf16_lossy(&units),
+            Encoding::Utf8 => String::from_utf8(units.into_iter().map(|u| u as u8).collect())
+                .map_err(|_| Error::InvalidRecord)?,
+            Encoding::Utf16Le | Encoding::Utf16Be => String::from_utf16(&units)
+                .map_err(|_| Error::InvalidRecord)?,
         };
         ensure_line_limit(&line)?;
         Ok(Some(line))
@@ -397,6 +399,28 @@ mod tests {
         format!("\"A game, \"\"Unicode 測定\"\"\",{pid},{chain},{stamp},{ms},5\r\n")
     }
     fn near(a: f64, b: f64) { assert!((a-b).abs() <= 1e-12_f64.max(b.abs()*1e-12), "{a} != {b}"); }
+
+    #[test]
+    fn rejects_damaged_encoding_even_in_unused_columns() {
+        let control = format!("{HEADER}{}", row(17, "0x4", 1, 16));
+        assert!(analyze_csv(control.as_bytes(), None).is_ok());
+        let mut bad_utf8 = control.as_bytes().to_vec();
+        bad_utf8[HEADER.len() + 1] = 0xff; // Application is not a metric.
+        assert!(matches!(analyze_csv(bad_utf8.as_slice(), None), Err(Error::InvalidRecord)));
+
+        for little in [true, false] {
+            let encode = |unit: u16| if little { unit.to_le_bytes() } else { unit.to_be_bytes() };
+            let mut input = encode(0xfeff).to_vec();
+            input.extend(control.encode_utf16().flat_map(encode));
+            assert!(analyze_csv(input.as_slice(), None).is_ok());
+            let offset = 2 + 2 * (HEADER.len() + 1);
+            let mut unmatched = input.clone();
+            unmatched[offset..offset+2].copy_from_slice(&encode(0xd800));
+            assert!(matches!(analyze_csv(unmatched.as_slice(), None), Err(Error::InvalidRecord)));
+            input.push(0x20);
+            assert!(matches!(analyze_csv(input.as_slice(), None), Err(Error::InvalidRecord)));
+        }
+    }
 
     #[test]
     fn exact_tiers_and_instant_500_ms() {

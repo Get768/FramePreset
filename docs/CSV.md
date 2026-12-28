@@ -6,7 +6,9 @@ If the file contains several PIDs, supply the PID to analyze and choose **Apply 
 
 The importer accepts UTF-8 and UTF-16 with a byte-order mark. It can also read
 UTF-16 without a mark when the recording starts with a recognizable ASCII
-column header. The per-line limit counts characters, not the ending CR or LF.
+column header. Malformed UTF-8 or UTF-16 is rejected, including in unused
+columns; re-export the recording as UTF-8 rather than editing individual rows.
+The per-line limit counts characters, not the ending CR or LF.
 
 For a side-by-side comparison of two single-stream recordings, use [Compare recordings](COMPARE.md).
 
