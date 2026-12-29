@@ -151,13 +151,17 @@ function Invoke-InstalledCsvEncodingSmoke([string]$App, $Fixture, [string]$Direc
     if ((Read-Sha $Fixture.path) -ne $Fixture.sha256) { throw 'The reviewed CSV fixture unexpectedly changed.' }
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $bigEndian=[Text.UnicodeEncoding]::new($true,$false,$true)
-    [byte[]]$valid=$bigEndian.GetBytes($utf8.GetString([IO.File]::ReadAllBytes($Fixture.path)))
+    $inputText=$utf8.GetString([IO.File]::ReadAllBytes($Fixture.path))
+    [byte[]]$valid=$bigEndian.GetBytes($inputText)
     [byte[]]$invalid=$valid + [byte]0x20
+    if ([regex]::Matches($inputText,',0xABC,').Count -ne 10) { throw 'Unexpected reviewed swap-chain fixture shape.' }
+    [byte[]]$zeroAddress=$utf8.GetBytes($inputText.Replace(',0xABC,',',0x0,'))
     $folder=Split-Path -LiteralPath $Fixture.path
     $passes=[ordered]@{}
     foreach ($case in @(
         @{name='bomlessUtf16Be'; bytes=$valid; exitCode=0},
-        @{name='truncatedUtf16Be'; bytes=$invalid; exitCode=3}
+        @{name='truncatedUtf16Be'; bytes=$invalid; exitCode=3},
+        @{name='zeroSwapChainOnly'; bytes=$zeroAddress; exitCode=3}
     )) {
         $path=Join-Path $folder ($case.name + '.csv')
         $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
