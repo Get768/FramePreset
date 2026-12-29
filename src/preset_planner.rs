@@ -226,7 +226,10 @@ struct Slot { line: usize, start: usize, end: usize, current: i32 }
 fn plan_bytes(before_bytes: Vec<u8>, path: PathBuf, preset: Preset) -> Result<Preview, PreviewError> {
     if before_bytes.len() > MAX_BYTES { return Err(PreviewError::ExceedsBudget); }
     let (encoding, bom, text) = Encoding::decode(&before_bytes)?;
-    if text.chars().any(|ch| matches!(ch, '\0' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')) {
+    // A leading encoding signature was already consumed by decode. Hidden
+    // controls inside a file must not disguise a second supported setting.
+    if text.chars().any(|ch| (ch.is_control() && !matches!(ch, '\t' | '\r' | '\n'))
+        || matches!(ch, '\u{feff}' | '\u{2028}' | '\u{2029}')) {
         return Err(PreviewError::BinaryOrUnsupportedLineBreak);
     }
     let slots = parse(&text)?;

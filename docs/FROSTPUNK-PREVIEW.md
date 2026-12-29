@@ -10,3 +10,7 @@ In **Steam**, scan your local Steam installation or choose one library. Select a
 `--preset-gui-smoke` opens the real Windows view with fixed synthetic line/value rows. It verifies those rows and both read-only fields without reading a game or Local AppData. The reviewed planner has separate synthetic tests for exact preservation and rejections. Never test this feature against an actual game installation as part of packaging or CI.
 
 See [Windows known-folder resolution](https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath) and [Unreal Engine scalability settings](https://dev.epicgames.com/documentation/en-us/unreal-engine/scalability-reference-for-unreal-engine).
+
+The read-only preview refuses files containing embedded byte-order marks or
+control characters other than normal tabs and CR/LF line endings. A single
+leading encoding mark remains supported. No settings are written.

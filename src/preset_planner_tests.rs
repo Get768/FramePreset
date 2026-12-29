@@ -103,6 +103,20 @@ fn strict_unicode_invalid_encodings_and_nonphysical_separators_refused() {
 }
 
 #[test]
+fn rejects_embedded_signature_and_non_text_control_characters() {
+    for ch in ['\u{feff}', '\u{1}', '\u{1b}', '\u{7f}', '\u{80}', '\u{9f}'] {
+        let input = format!("[ScalabilityGroups]\nsg.ShadowQuality=3\n{ch}sg.ShadowQuality=0");
+        assert_eq!(error(input.as_bytes()), PreviewError::BinaryOrUnsupportedLineBreak, "{ch:?}");
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(input.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(error(&le), PreviewError::BinaryOrUnsupportedLineBreak, "{ch:?}");
+    }
+    let input = "\u{feff}; Настройки 🎮\r\n[ScalabilityGroups]\r\n\tsg.ShadowQuality = 3";
+    let p = pure(input.as_bytes()).unwrap();
+    assert_eq!(p.after_bytes, input.replace(" = 3", " = 1").as_bytes());
+}
+
+#[test]
 fn stricter_than_python_for_ambiguous_supported_key_shapes() {
     for line in [
         "!sg.ShadowQuality=ClearArray", "+sg.ShadowQuality=3", "-sg.ShadowQuality=3",
