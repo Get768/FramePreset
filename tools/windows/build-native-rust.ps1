@@ -179,7 +179,7 @@ function Invoke-InstalledCsvEncodingSmoke([string]$App, $Fixture, [string]$Direc
 function Confirm-ReviewedCsvExportSources([string]$Repository) {
     $expected = [ordered]@{
         'src/main.rs'='cf4c951b5ff3160fa22413e78ec8124e354bfc1843506893fbe8444f8d0a6e3f'
-        'src/windows_abi.rs'='c33ba1d55d69f2c416e4f50316d5faea9d0fbccedf482c243b569746547b637e'
+        'src/windows_abi.rs'='1cc439a5205a9650fe08f27d052a20c90442768aec494a6cfab19142cc70781f'
         'src/csv_model.rs'='f29e08a89d6ad78da58aa89f55203268cd6e47794a740e235ef92ecdcc86e16f'
         'src/native/csv_file.rs'='11cdd3212ac61c867cd62e4a643276dd457eb9088e9bd17774a1a12554bbb9a3'
         'src/native/csv_ui.rs'='a71d7b28d44e47c5439777b72ca2451478e6df8c4f14812b7f8cd1c17ee3d58f'

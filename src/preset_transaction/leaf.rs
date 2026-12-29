@@ -1,0 +1,154 @@
+//! Read-only observation of one already-open settings leaf. This does not
+//! validate the path chain, profile, volume locality, game, or a write lease.
+#![allow(dead_code)] // Not connected to preview or to a production adapter.
+
+use super::{target::Identity, MAX_BYTES};
+
+const DIRECTORY: u32 = 0x10;
+const DEVICE: u32 = 0x40;
+const REPARSE_POINT: u32 = 0x400;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Leaf {
+    pub id: Identity,
+    pub size: u64,
+    pub last_write: u64,
+    pub links: u32,
+    pub attrs: u32,
+}
+
+fn valid(info: Leaf) -> bool {
+    info.id.volume != 0 && info.id.file != [0; 16]
+        && info.links == 1 && (1..=MAX_BYTES as u64).contains(&info.size)
+        && info.attrs & (DIRECTORY | DEVICE | REPARSE_POINT) == 0
+}
+
+fn consistent(first: Leaf, last: Leaf, bytes: usize) -> bool {
+    valid(first) && first == last && first.size == bytes as u64
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::windows_abi::{FileInfo, GetFileInformationByHandle};
+    use std::{ffi::c_void, fs::File, io::{self, Read, Seek}, mem::{size_of, offset_of, MaybeUninit},
+              os::windows::io::AsRawHandle};
+
+    // https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_info
+    #[repr(C)]
+    struct FileIdInfo {
+        volume: u64,
+        file: [u8; 16],
+    }
+    const _: [(); 24] = [(); size_of::<FileIdInfo>()];
+    const _: [(); 8] = [(); offset_of!(FileIdInfo, file)];
+    // https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex
+    const FILE_ID_INFO_CLASS: i32 = 0x12;
+    const FILE_TYPE_DISK: u32 = 1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileType(handle: *mut c_void) -> u32;
+        fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32,
+                                       output: *mut c_void, size: u32) -> i32;
+    }
+
+    fn refused() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, "Unverified or changed settings leaf")
+    }
+
+    fn observe(file: &File) -> io::Result<Leaf> {
+        let handle = file.as_raw_handle();
+        let mut info = MaybeUninit::<FileInfo>::zeroed();
+        let mut id = MaybeUninit::<FileIdInfo>::zeroed();
+        // Both calls refer to this held handle. A disk handle can still
+        // refer to remote storage; the caller must verify the volume separately.
+        unsafe {
+            if GetFileType(handle) != FILE_TYPE_DISK {
+                return Err(refused());
+            }
+            if GetFileInformationByHandle(handle, info.as_mut_ptr()) == 0
+                || GetFileInformationByHandleEx(handle, FILE_ID_INFO_CLASS,
+                       id.as_mut_ptr().cast(), size_of::<FileIdInfo>() as u32) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let info = info.assume_init();
+            let id = id.assume_init();
+            Ok(Leaf {
+                id: Identity { volume: id.volume, file: id.file },
+                size: (u64::from(info.size_hi) << 32) | u64::from(info.size_lo),
+                last_write: (u64::from(info.written[1]) << 32) | u64::from(info.written[0]),
+                links: info.links, attrs: info.attrs,
+            })
+        }
+    }
+
+    /// The caller must exclusively own the cursor on this read-only handle and
+    /// already have checked that the handle came from the approved path chain.
+    /// No path is opened and nothing is written here. Consistency does not
+    /// prove exclusive access or authorize a later replacement.
+    pub(in super::super) fn read(file: &mut File) -> io::Result<(Leaf, Vec<u8>)> {
+        let first = observe(file)?;
+        if !valid(first) {
+            return Err(refused());
+        }
+        file.rewind()?;
+        let mut bytes = Vec::with_capacity(first.size as usize);
+        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        let last = observe(file)?;
+        if !consistent(first, last, bytes.len()) {
+            return Err(refused());
+        }
+        Ok((first, bytes))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn owned_leaf_handles_keep_ids_separate_and_refuse_hard_links() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}, path::PathBuf};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let tick = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let area = std::env::temp_dir().join(format!("FramePreset leaf {} {tick}", std::process::id()));
+        fs::create_dir(&area).unwrap();
+        let area = Scratch(area);
+        let one = area.0.join("Настройки 東京.xml");
+        let two = area.0.join("Control.xml");
+        let alias = area.0.join("Alias.xml");
+        let bytes = b"<fixture />\r\n";
+        fs::write(&one, bytes).unwrap();
+        fs::write(&two, bytes).unwrap();
+        let (origin, data) = read(&mut File::open(&one).unwrap()).unwrap();
+        let (repeat, _) = read(&mut File::open(&one).unwrap()).unwrap();
+        let (copy, _) = read(&mut File::open(&two).unwrap()).unwrap();
+        assert_eq!(data, bytes);
+        assert_eq!(origin.id, repeat.id);
+        assert_eq!(origin.id.volume, copy.id.volume);
+        assert_ne!(origin.id, copy.id);
+        fs::hard_link(&one, &alias).unwrap();
+        assert_eq!(read(&mut File::open(&one).unwrap()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read(&mut File::open(&alias).unwrap()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&one).unwrap(), bytes);
+        assert_eq!(fs::read(&two).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn leaf_refuses_invalid_flags_sizes_and_changed_identity() {
+    let a = Leaf { id: Identity { volume: 21, file: [1; 16] }, size: 12,
+                   last_write: 123, links: 1, attrs: 0x20 };
+    assert!(consistent(a, a, 12));
+    assert!(!consistent(a, a, 11));
+    assert!(!consistent(a, a, 13));
+    for b in [Leaf { attrs: DIRECTORY, ..a }, Leaf { attrs: DEVICE, ..a },
+              Leaf { attrs: a.attrs | REPARSE_POINT, ..a }, Leaf { links: 2, ..a },
+              Leaf { size: 0, ..a }, Leaf { size: MAX_BYTES as u64 + 1, ..a },
+              Leaf { id: Identity { file: [0; 16], ..a.id }, ..a }] {
+        assert!(!valid(b));
+    }
+    assert!(!consistent(a, Leaf { id: Identity { file: [2; 16], ..a.id }, ..a }, 12));
+    assert!(!consistent(a, Leaf { last_write: 124, ..a }, 12));
+}

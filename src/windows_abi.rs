@@ -8,7 +8,7 @@ pub(crate) struct FileInfo {
     pub attrs: u32,
     created: [u32; 2],
     accessed: [u32; 2],
-    written: [u32; 2],
+    pub written: [u32; 2],
     pub volume: u32,
     pub size_hi: u32,
     pub size_lo: u32,

@@ -6,6 +6,8 @@
 mod journal;
 #[path = "preset_transaction/target.rs"]
 mod target;
+#[path = "preset_transaction/leaf.rs"]
+mod leaf;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
 
