@@ -177,3 +177,7 @@ mod tests {
         assert_eq!(recover_from(b"; foreign\r\nq=1\r\n"), Recovery::RefuseConflict);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "journal_crash_fixture.rs"]
+mod crash_fixture;

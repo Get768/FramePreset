@@ -46,8 +46,10 @@ write files or persist journal records. A bounded internal record codec now
 round-trips both exact snapshots, the phase and the approved-slot binding.
 It rejects malformed, truncated or accidentally damaged records; its checksum
 is not authentication. Opening and durably replacing a journal file, verifying
-its owner and target, and recovering after a real process interruption are
-still separate requirements.
+its owner and target, and recovering in the installed application are still
+separate requirements. The Unix test harness interrupts subprocesses before
+and after replacement of disposable files. This is not a Windows or power
+loss qualification.
 
 ## Apples-to-apples benchmark
 
