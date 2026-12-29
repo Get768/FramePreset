@@ -1,0 +1,63 @@
+name: Qualify approved settings directory identities on Windows
+on:
+  push:
+    branches: [rust-approved-slot-native-qa-wip]
+    paths: ['.github/workflows/test-approved-slot-native.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-approved-slot-native-qa-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run native held-handle fixture on disposable NTFS files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD^).Trim() -cne '08ba686128375c380623758cedf4eec63bd063a7' -or
+              ((@(git diff --name-only HEAD^ HEAD)) -join ',') -cne '.github/workflows/test-approved-slot-native.yml') {
+            throw 'Unexpected qualification source'
+          }
+          $runner = Get-Item -LiteralPath $env:RUNNER_TEMP
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($runner.FullName))
+          if (-not $runner.PSIsContainer -or $drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -cne 'NTFS') {
+            throw 'Native fixture requires a local NTFS workspace'
+          }
+          $work = Join-Path $runner.FullName ('fp-leaf-' + [Guid]::NewGuid().ToString('N'))
+          $null = New-Item -Path $work -ItemType Directory
+          try {
+            $rustup = (Get-Command rustup.exe -CommandType Application).Source
+            $pin = '1.85.1-x86_64-pc-windows-msvc'
+            $env:CARGO_HOME = Join-Path $work 'cargo'
+            $env:RUSTUP_HOME = Join-Path $work 'rustup'
+            $env:RUSTUP_DIST_SERVER = 'https://static.rust-lang.org'
+            $env:RUSTUP_UPDATE_ROOT = 'https://static.rust-lang.org/rustup'
+            $env:CARGO_PKG_VERSION = '0.1.7'
+            $env:TEMP = $work
+            $env:TMP = $work
+            & $rustup toolchain install $pin --profile minimal --no-self-update
+            $version = (& $rustup run $pin rustc --version --verbose) -join "`n"
+            if ($version -cnotmatch '(?m)^release: 1\.85\.1$' -or
+                $version -cnotmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw 'Unexpected compiler' }
+            $exe = Join-Path $work 'framepreset-leaf-test.exe'
+            & $rustup run $pin rustc --edition 2021 --test -D clashing_extern_declarations src/main.rs -o $exe
+            $fixture = 'preset_planner::transaction::leaf::windows::held_directories_distinguish_sibling_slots_and_refuse_files'
+            $result = (& $exe --exact $fixture --nocapture) -join "`n"
+            if ($result -cnotmatch ('(?m)^test ' + [regex]::Escape($fixture) + ' \.\.\. ok\r?$') -or
+                $result -cnotmatch '(?m)^test result: ok\. 1 passed; 0 failed;') { throw 'Expected native test did not run' }
+            if (@(Get-ChildItem -LiteralPath $work -Directory -Filter 'FramePreset dirs *').Count -ne 0) {
+              throw 'Native slot fixture left a scratch directory'
+            }
+            Write-Output 'FRAMEPRESET_NATIVE_APPROVED_SLOT_PASS unicode=yes expected_slot=read sibling=refused cursor=unchanged regular_file_as_dir=refused inputs=unchanged install=no'
+          } finally {
+            $env:TEMP = $runner.FullName
+            $env:TMP = $runner.FullName
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }
