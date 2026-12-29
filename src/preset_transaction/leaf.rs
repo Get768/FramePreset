@@ -2,7 +2,8 @@
 //! validate the path chain, profile, volume locality, game, or a write lease.
 #![allow(dead_code)] // Not connected to preview or to a production adapter.
 
-use super::{target::Identity, MAX_BYTES};
+use super::{target::{Identity, Slot}, MAX_BYTES};
+use std::io;
 
 const DIRECTORY: u32 = 0x10;
 const DEVICE: u32 = 0x40;
@@ -30,23 +31,46 @@ fn ordinary_directory(info: Leaf) -> bool {
         && info.attrs & (DEVICE | REPARSE_POINT) == 0
 }
 
-fn slot_from_dirs(profile: Leaf, parent: Leaf) -> Option<super::target::Slot> {
+fn slot_from_dirs(profile: Leaf, parent: Leaf) -> Option<Slot> {
     if !ordinary_directory(profile) || !ordinary_directory(parent)
         || profile.id.volume != parent.id.volume || profile.id == parent.id {
         return None;
     }
-    Some(super::target::Slot { profile: profile.id, parent: parent.id })
+    Some(Slot { profile: profile.id, parent: parent.id })
 }
 
 fn consistent(first: Leaf, last: Leaf, bytes: usize) -> bool {
     valid(first) && first == last && first.size == bytes as u64
 }
 
+fn slot_refused() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Settings directory identity does not match approval")
+}
+
+// This pairs observations; the caller must separately establish that all
+// handles name the intended chain and that the volume is fixed local NTFS.
+fn read_for_slot(
+    approved: Slot, mut observe_slot: impl FnMut() -> io::Result<Slot>,
+    read_leaf: impl FnOnce() -> io::Result<(Leaf, Vec<u8>)>,
+) -> io::Result<(Leaf, Vec<u8>)> {
+    if observe_slot()? != approved {
+        return Err(slot_refused());
+    }
+    let (leaf, bytes) = read_leaf()?;
+    if leaf.id.volume != approved.parent.volume
+        || !consistent(leaf, leaf, bytes.len())
+        || observe_slot()? != approved
+    {
+        return Err(slot_refused());
+    }
+    Ok((leaf, bytes))
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
     use crate::windows_abi::{FileInfo, GetFileInformationByHandle};
-    use std::{ffi::c_void, fs::File, io::{self, Read, Seek}, mem::{size_of, offset_of, MaybeUninit},
+    use std::{ffi::c_void, fs::File, io::{Read, Seek}, mem::{size_of, offset_of, MaybeUninit},
               os::windows::io::AsRawHandle};
 
     // https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_info
@@ -103,7 +127,7 @@ mod windows {
     /// or consent. Compare with a separately approved slot and verify every
     /// path component before using this observation in an adapter.
     pub(in super::super) fn observe_slot(profile: &File, parent: &File)
-        -> io::Result<super::super::target::Slot>
+        -> io::Result<Slot>
     {
         slot_from_dirs(observe(profile)?, observe(parent)?).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "Unverified settings directories")
@@ -127,6 +151,16 @@ mod windows {
             return Err(refused());
         }
         Ok((first, bytes))
+    }
+
+    /// Recheck independently approved directory identities before and after the
+    /// bounded leaf read. No paths are opened and no bytes are written. The
+    /// caller still must prove ancestry and the exact slot name from held
+    /// handles. This is not a write lease or a path resolver.
+    pub(in super::super) fn read_with_approved_dirs(
+        approved: Slot, profile: &File, parent: &File, file: &mut File,
+    ) -> io::Result<(Leaf, Vec<u8>)> {
+        read_for_slot(approved, || observe_slot(profile, parent), || read(file))
     }
 
     #[cfg(test)]
@@ -159,6 +193,15 @@ mod windows {
         let expected = observe_slot(&profile, &parent).unwrap();
         assert_eq!(expected, observe_slot(&profile, &open(&one)).unwrap());
         assert_ne!(expected, observe_slot(&profile, &sibling).unwrap());
+        let mut leaf = open(&file);
+        let (_, data) = read_with_approved_dirs(expected, &profile, &parent, &mut leaf).unwrap();
+        assert_eq!(data, b"<fixture />");
+        leaf.seek(std::io::SeekFrom::Start(3)).unwrap();
+        assert_eq!(
+            read_with_approved_dirs(expected, &profile, &sibling, &mut leaf).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(leaf.stream_position().unwrap(), 3);
         assert!(observe_slot(&profile, &profile).is_err());
         assert!(observe_slot(&profile, &open(&file)).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"<fixture />");
@@ -230,4 +273,25 @@ fn slot_rejects_reparse_device_alias_and_different_volume() {
         assert!(slot_from_dirs(a, bad).is_none());
         assert!(slot_from_dirs(bad, a).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn slot_guard_refuses_sibling_without_read_and_drops_changed_snapshot() {
+    fn id(volume: u64, n: u8) -> Identity { Identity { volume, file: [n; 16] } }
+    let slot = Slot { profile: id(1, 1), parent: id(1, 2) };
+    let other = Slot { parent: id(1, 3), ..slot };
+    let leaf = Leaf { id: id(1, 4), size: 2, last_write: 1, links: 1, attrs: 0x20 };
+    let read = || Ok((leaf, b"ok".to_vec()));
+
+    let error = read_for_slot(slot, || Ok(other), || panic!("read before slot check")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let mut identities = [slot, other].into_iter();
+    assert!(read_for_slot(slot, || Ok(identities.next().unwrap()), read).is_err());
+    assert!(identities.next().is_none());
+    assert!(read_for_slot(slot, || Ok(slot), || {
+        Ok((Leaf { id: id(2, 4), ..leaf }, b"ok".to_vec()))
+    }).is_err());
+    assert!(read_for_slot(slot, || Ok(slot), || Ok((leaf, vec![1]))).is_err());
+    assert_eq!(read_for_slot(slot, || Ok(slot), read).unwrap(), (leaf, b"ok".to_vec()));
 }
