@@ -13,7 +13,9 @@ The Rust preview has a working dashboard and system-only external overlay. Do no
 
 ## What the hosted result proves
 
-The [native CSV qualification run](https://github.com/Get768/FramePreset/actions/runs/52379567264) built the exact 0.1.7 development candidate, installed and removed it in the hosted x64 runner, and exercised its installed CSV route with two files derived from the same synthetic recording. BOM-less UTF-16BE loaded; the copy cut mid-code-unit was refused. Both fixture hashes stayed unchanged. The run did not publish the installer, use the modal picker for these two checks, or measure live FPS. The hosted runner is not evidence that setup works on an initialized standard Windows account.
+The [native CSV qualification run](https://github.com/Get768/FramePreset/actions/runs/52425799232) built and tested exact commit `d7010cf933335a08215d2156d2dffd356c1c034d`. On the hosted x64 runner it passed 87 tests (two ignored), installed and removed the preview, and exercised three fixtures in the installed app: valid BOM-less UTF-16BE, a truncated copy, and a recording containing only zero swap-chain addresses. Only the valid file loaded, and the inputs stayed unchanged. The run did not publish an installer, exercise the modal picker in this check, or measure live FPS. It is not evidence that setup works on an initialized standard Windows account.
+
+Use the [native acceptance checklist](NATIVE-ACCEPTANCE.md) with the actual candidate, initialized account and supported game.
 
 ## Remaining release acceptance
 
