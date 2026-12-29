@@ -23,6 +23,21 @@ fn valid(info: Leaf) -> bool {
         && info.attrs & (DIRECTORY | DEVICE | REPARSE_POINT) == 0
 }
 
+// Directory link counts and lengths are not governed by the leaf rules.
+fn ordinary_directory(info: Leaf) -> bool {
+    info.id.volume != 0 && info.id.file != [0; 16]
+        && info.attrs & DIRECTORY != 0
+        && info.attrs & (DEVICE | REPARSE_POINT) == 0
+}
+
+fn slot_from_dirs(profile: Leaf, parent: Leaf) -> Option<super::target::Slot> {
+    if !ordinary_directory(profile) || !ordinary_directory(parent)
+        || profile.id.volume != parent.id.volume || profile.id == parent.id {
+        return None;
+    }
+    Some(super::target::Slot { profile: profile.id, parent: parent.id })
+}
+
 fn consistent(first: Leaf, last: Leaf, bytes: usize) -> bool {
     valid(first) && first == last && first.size == bytes as u64
 }
@@ -83,6 +98,18 @@ mod windows {
         }
     }
 
+    /// Observe two already-held directory handles without opening any path.
+    /// This does not establish ancestry, final leaf name, fixed local NTFS,
+    /// or consent. Compare with a separately approved slot and verify every
+    /// path component before using this observation in an adapter.
+    pub(in super::super) fn observe_slot(profile: &File, parent: &File)
+        -> io::Result<super::super::target::Slot>
+    {
+        slot_from_dirs(observe(profile)?, observe(parent)?).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Unverified settings directories")
+        })
+    }
+
     /// The caller must exclusively own the cursor on this read-only handle and
     /// already have checked that the handle came from the approved path chain.
     /// No path is opened and nothing is written here. Consistency does not
@@ -100,6 +127,41 @@ mod windows {
             return Err(refused());
         }
         Ok((first, bytes))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn held_directories_distinguish_sibling_slots_and_refuse_files() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}, path::PathBuf,
+                  os::windows::fs::OpenOptionsExt};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let tick = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("FramePreset dirs {} {tick}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = Scratch(root);
+        let one = root.0.join("Настройки 東京");
+        let two = root.0.join("Other");
+        fs::create_dir(&one).unwrap();
+        fs::create_dir(&two).unwrap();
+        let file = one.join("Control.xml");
+        fs::write(&file, b"<fixture />").unwrap();
+        // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, documented
+        // directory opening flags, not a request for backup privileges.
+        // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew
+        let open = |p: &std::path::Path| fs::OpenOptions::new().read(true)
+            .custom_flags(0x0220_0000).open(p).unwrap();
+        let profile = open(&root.0);
+        let parent = open(&one);
+        let sibling = open(&two);
+        let expected = observe_slot(&profile, &parent).unwrap();
+        assert_eq!(expected, observe_slot(&profile, &open(&one)).unwrap());
+        assert_ne!(expected, observe_slot(&profile, &sibling).unwrap());
+        assert!(observe_slot(&profile, &profile).is_err());
+        assert!(observe_slot(&profile, &open(&file)).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"<fixture />");
     }
 
     #[cfg(test)]
@@ -151,4 +213,21 @@ fn leaf_refuses_invalid_flags_sizes_and_changed_identity() {
     }
     assert!(!consistent(a, Leaf { id: Identity { file: [2; 16], ..a.id }, ..a }, 12));
     assert!(!consistent(a, Leaf { last_write: 124, ..a }, 12));
+}
+
+#[cfg(test)]
+#[test]
+fn slot_rejects_reparse_device_alias_and_different_volume() {
+    let a = Leaf { id: Identity { volume: 21, file: [1; 16] }, size: 0,
+                   last_write: 0, links: 0, attrs: DIRECTORY };
+    let b = Leaf { id: Identity { file: [2; 16], ..a.id }, ..a };
+    assert!(slot_from_dirs(a, b).is_some());
+    for bad in [a, Leaf { attrs: DEVICE | DIRECTORY, ..b },
+                Leaf { attrs: REPARSE_POINT | DIRECTORY, ..b },
+                Leaf { attrs: 0x20, ..b },
+                Leaf { id: Identity { volume: 22, ..b.id }, ..b },
+                Leaf { id: Identity { file: [0; 16], ..b.id }, ..b }] {
+        assert!(slot_from_dirs(a, bad).is_none());
+        assert!(slot_from_dirs(bad, a).is_none());
+    }
 }
