@@ -210,3 +210,66 @@ mod tests {
 
 #[cfg(windows)]
 pub mod portable_image;
+
+/// Returns why the saved pair cannot be used even as a candidate for recovery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairRefusal {
+    UnsupportedOriginal(Refusal),
+    NoChange,
+    ProposalMismatch,
+}
+
+/// Recompute the *exact* sole permitted replacement for an independently
+/// approved preset. A parseable journal and matching current bytes cannot
+/// establish this semantic constraint. This check grants no write authority:
+/// the caller still owns file and game identity, exact current-byte comparison,
+/// a durable journal, and renderer validation.
+pub fn verify_recovery_pair(
+    before: &[u8], proposed: &[u8], approved: Preset,
+) -> Result<(), PairRefusal> {
+    let candidate = preview(before, approved).map_err(PairRefusal::UnsupportedOriginal)?;
+    if candidate.proposed.as_ref() == before {
+        return Err(PairRefusal::NoChange);
+    }
+    if candidate.proposed.as_ref() != proposed {
+        return Err(PairRefusal::ProposalMismatch);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod recovery_pair_tests {
+    use super::*;
+    const BEFORE: &[u8] = b"\xef\xbb\xbf<stkconfig version='8'>\r\n<!-- keep -->\r\n<Video width='1280' enable_dynamic_lights='true' scale_rtts_factor='1.000'/>\r\n</stkconfig>";
+    const PERFORMANCE: &[u8] = b"\xef\xbb\xbf<stkconfig version='8'>\r\n<!-- keep -->\r\n<Video width='1280' enable_dynamic_lights='true' scale_rtts_factor='0.70'/>\r\n</stkconfig>";
+
+    #[test]
+    fn exact_pair_is_bound_to_the_approved_preset() {
+        let balanced = preview(BEFORE, Preset::Balanced).unwrap();
+        assert_eq!(verify_recovery_pair(BEFORE, PERFORMANCE, Preset::Performance), Ok(()));
+        assert_eq!(verify_recovery_pair(BEFORE, &balanced.proposed, Preset::Balanced), Ok(()));
+        assert_eq!(verify_recovery_pair(BEFORE, PERFORMANCE, Preset::Balanced), Err(PairRefusal::ProposalMismatch));
+        assert_eq!(verify_recovery_pair(BEFORE, &balanced.proposed, Preset::Performance), Err(PairRefusal::ProposalMismatch));
+    }
+
+    #[test]
+    fn equivalent_scale_and_unrelated_mutations_are_not_authorized() {
+        let original = std::str::from_utf8(PERFORMANCE).unwrap();
+        for other in [original.replace("0.70", "0.7"), original.replace("1280", "800"),
+                      original.replace("keep", "edit"), original.replace("\r\n", "\n")] {
+            assert_eq!(verify_recovery_pair(BEFORE, other.as_bytes(), Preset::Performance),
+                       Err(PairRefusal::ProposalMismatch));
+        }
+    }
+
+    #[test]
+    fn unsupported_original_and_no_op_cannot_create_recovery_authority() {
+        let invalid = std::str::from_utf8(BEFORE).unwrap().replace("'true'", "'false'");
+        assert!(matches!(verify_recovery_pair(invalid.as_bytes(), PERFORMANCE, Preset::Performance),
+                         Err(PairRefusal::UnsupportedOriginal(_))));
+        assert_eq!(verify_recovery_pair(PERFORMANCE, PERFORMANCE, Preset::Performance),
+                   Err(PairRefusal::NoChange));
+        assert_eq!(verify_recovery_pair(PERFORMANCE, BEFORE, Preset::Balanced),
+                   Err(PairRefusal::NoChange));
+    }
+}

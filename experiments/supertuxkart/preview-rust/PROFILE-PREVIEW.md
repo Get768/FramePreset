@@ -14,3 +14,11 @@ or that a renderer actually honors the scale. This is not a GUI chooser,
 gameplay result or release gate for applying changes.
 
 [release]: https://github.com/supertuxkart/stk-code/releases/tag/1.5
+
+## Recovery contract (in memory)
+
+Before a future durable journal can be used, `verify_recovery_pair` reruns
+the **approved** preset against the original XML and requires the proposed
+bytes to match exactly. It rejects a no-op, another preset, a change to any
+unrelated value, and even an equivalent number written differently. This is
+not an installation/target binding or permission to write a profile.
