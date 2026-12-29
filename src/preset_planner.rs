@@ -3,7 +3,9 @@ use crate::steam_discovery::GameCandidate;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-const MAX_BYTES: usize = 512 * 1024;
+#[path = "preset_transaction.rs"]
+mod transaction;
+use transaction::MAX_BYTES;
 const MAX_LINES: usize = 12_000;
 const SECTION: &str = "scalabilitygroups";
 const CONFIG: &[&str] = &["11bitstudios", "Frostpunk2", "Steam", "Saved", "Config", "Windows", "GameUserSettings.ini"];
@@ -85,7 +87,10 @@ impl Preview {
     pub fn path(&self) -> &Path { &self.path }
     pub fn preset(&self) -> Preset { self.preset }
     pub fn changes(&self) -> &[Change] { &self.edits }
-    pub fn changed(&self) -> bool { self.before_bytes != self.after_bytes }
+    pub fn changed(&self) -> bool {
+        matches!(transaction::decide(&self.before_bytes, &self.after_bytes, &self.before_bytes,
+                                     transaction::Intent::Apply), transaction::Decision::ReplaceWith(_))
+    }
 
     /// Complete projection of changed scalars; no comments, paths or unrelated
     /// settings. Deliberately not an apply-able file patch.

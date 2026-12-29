@@ -23,6 +23,21 @@ Use the [native acceptance checklist](NATIVE-ACCEPTANCE.md) with the actual cand
 2. **Real game profile.** Use a disposable copy of a supported non-Frostpunk game and a documented, game-owned graphics configuration. Preview the changes, record the starting hash, apply only the approved settings, launch normally and check that the game actually consumed them. Close the game, restore and verify the original bytes. Also verify that an unrelated game or a foreign edit between apply and restore is preserved, rather than overwritten. Synthetic files and detection-only checks do not qualify this gate.
 3. **Live overlay and capture.** If the release offers live game frame data, test with a supported capture provider and the approved game's foreground process. Confirm that game changes, closing the game and stale capture do not leave old FPS visible. Distinguish Present intervals from displayed-frame metrics. If only system metrics are supported, label the HUD accordingly. Do not infer a frame-rate improvement from the installer, synthetic recording, or HUD presence.
 
+## Byte guards for a future settings transaction
+
+The preview shares a pure decision function with the proposed Apply/Restore
+flow. It compares complete bounded snapshots and distinguishes an exact
+match, an already-completed transition and a foreign edit. Equivalent parsed
+values with different raw bytes do not pass validation. The function neither
+opens nor writes a file and cannot check where the snapshots came from.
+
+Before enabling writes, persist a verified backup and intent for an approved
+adapter, revalidate the file identity and current bytes at replacement time,
+and check the result after replacement. A stale selection, missing backup,
+foreign edit, occupied destination or uncertain result is not permission to
+overwrite. Restartable recovery, exact byte restoration, file replacement
+and a real game's behavior still need separate tests.
+
 ## Apples-to-apples benchmark
 
 Use the same interactive Windows machine, user, DPI, power scheme, OS build and foreground workload, ideally without other active applications. Configure neither build to capture frames: both runs must be dashboard idle or only the system HUD. Launch installed **release** builds, not development Python vs optimized Rust. The harness changes the child process's `LOCALAPPDATA` to a new temporary directory so the prior app's existing configuration isn't used. It does not start a game or configure a collector.
