@@ -466,6 +466,48 @@ pub fn standalone_godot_monitor_hint(exe:&Path)->bool{
     godot_embedded_footer(&mut image,header_end).unwrap_or(false)
 }
 
+/// A deliberately narrow hint for a selected Windows packaged Unreal root
+/// executable. The same-named project directory must contain regular, nonempty
+/// Pak metadata. We never open Pak content, inspect asset indexes, launch the
+/// program, or infer publisher identity, engine version, protection or consent.
+/// Layout reference: https://dev.epicgames.com/documentation/en-us/unreal-engine/packaging-your-project
+pub fn standalone_unreal_monitor_hint(exe: &Path) -> bool {
+    const MAX_PAK_ENTRIES: usize = 256;
+    let Some(name) = exe.file_name().and_then(OsStr::to_str) else { return false; };
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false; };
+    let Some(root) = exe.parent().filter(|p| is_selected_root(p)) else { return false; };
+    if !ext.eq_ignore_ascii_case("exe") || !leaf(stem) ||
+        read_windows_image_header(exe, true, false).is_err() { return false; }
+    let paks = root.join(stem).join("Content").join("Paks");
+    let Ok((entries, complete)) = directory_prefix(&paks, MAX_PAK_ENTRIES) else { return false; };
+    complete && entries.into_iter().any(|(name, path)| {
+        name.to_str().is_some_and(|s| leaf(s) && Path::new(s).extension()
+            .and_then(OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("pak")))
+            && checked(&path, Node::File).is_ok_and(|m| m.len() > 0)
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StandaloneHint {
+    Unknown, Unity, Godot, Unreal, UnityGodotConflict, MultipleMarkers,
+}
+fn combine_standalone_hints(unity: bool, godot: bool, unreal: bool) -> StandaloneHint {
+    use StandaloneHint::*;
+    match (unity, godot, unreal) {
+        (false, false, false) => Unknown,
+        (true, false, false) => Unity,
+        (false, true, false) => Godot,
+        (false, false, true) => Unreal,
+        (true, true, false) => UnityGodotConflict,
+        _ => MultipleMarkers,
+    }
+}
+/// All results are informational. No result admits a settings profile.
+pub fn standalone_monitor_hint(exe: &Path) -> StandaloneHint {
+    combine_standalone_hints(standalone_unity_monitor_hint(exe),
+        standalone_godot_monitor_hint(exe), standalone_unreal_monitor_hint(exe))
+}
+
 #[cfg(test)]
 mod standalone_unity_tests {
     use super::*;
@@ -479,6 +521,73 @@ mod standalone_unity_tests {
         pe[88..90].copy_from_slice(&0x020bu16.to_le_bytes());
         pe
     }
+
+    #[test]
+    fn exact_unreal_root_package_hint_is_bounded_and_never_opens_paks() {
+        let root = std::env::temp_dir().join(format!(
+            "FramePreset Unreal 東京 {}", std::process::id()));
+        fs::create_dir(&root).expect("unique test directory");
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let exe = root.join("Game 名.exe");
+        let paks = root.join("Game 名/Content/Paks");
+        fs::create_dir_all(&paks).unwrap();
+        let data = paks.join("Game 名-Windows.pak");
+        let original = header(false, 0x8664);
+        fs::write(&exe, &original).unwrap();
+        assert_eq!(standalone_monitor_hint(&exe), StandaloneHint::Unknown);
+        fs::create_dir(&data).unwrap();
+        assert!(!standalone_unreal_monitor_hint(&exe));
+        fs::remove_dir(&data).unwrap();
+        fs::write(&data, b"").unwrap();
+        assert!(!standalone_unreal_monitor_hint(&exe));
+        fs::write(&data, b"opaque fixture bytes").unwrap();
+        let stamp = fs::metadata(&data).unwrap().modified().unwrap();
+        assert_eq!(standalone_monitor_hint(&exe), StandaloneHint::Unreal);
+        assert_eq!(fs::read(&data).unwrap(), b"opaque fixture bytes");
+        assert_eq!(fs::metadata(&data).unwrap().modified().unwrap(), stamp);
+        assert_eq!(fs::read(&exe).unwrap(), original);
+        #[cfg(unix)] {
+            let outside = root.join("unrelated.pak");
+            fs::rename(&data, &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, &data).unwrap();
+            assert!(!standalone_unreal_monitor_hint(&exe));
+            fs::remove_file(&data).unwrap();
+            fs::rename(&outside, &data).unwrap();
+            assert!(standalone_unreal_monitor_hint(&exe));
+        }
+        let wrong = root.join("Other.exe");
+        fs::copy(&exe, &wrong).unwrap();
+        assert!(!standalone_unreal_monitor_hint(&wrong));
+
+        let dll = root.join("UnityPlayer.dll");
+        let boot = root.join("Game 名_Data/boot.config");
+        fs::create_dir(boot.parent().unwrap()).unwrap();
+        fs::write(&dll, header(true, 0x8664)).unwrap();
+        fs::write(&boot, b"opaque").unwrap();
+        assert_eq!(standalone_monitor_hint(&exe), StandaloneHint::MultipleMarkers);
+        fs::remove_file(dll).unwrap();
+
+        // The entire directory must fit its small listing budget. A positive
+        // entry in an incomplete listing never preempts that limit.
+        for n in 0..256 { fs::write(paks.join(format!("extra-{n}.txt")), b"x").unwrap(); }
+        assert!(!standalone_unreal_monitor_hint(&exe));
+        fs::remove_file(paks.join("extra-0.txt")).unwrap();
+        assert!(standalone_unreal_monitor_hint(&exe));
+        fs::hard_link(&exe, root.join("alias.exe")).unwrap();
+        assert!(!standalone_unreal_monitor_hint(&exe));
+    }
+
+    #[test]
+    fn standalone_multiple_engine_hints_never_choose_a_single_engine() {
+        use StandaloneHint::*;
+        assert_eq!(combine_standalone_hints(true, true, false), UnityGodotConflict);
+        for values in [(true, false, true), (false, true, true), (true, true, true)] {
+            assert_eq!(combine_standalone_hints(values.0, values.1, values.2), MultipleMarkers);
+        }
+    }
+
     #[test]
     fn exact_selected_godot_companion_header_is_read_only() {
         let root = std::env::temp_dir().join(format!(

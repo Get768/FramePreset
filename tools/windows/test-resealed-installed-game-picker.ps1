@@ -183,6 +183,16 @@ function Find-Result([string]$expected = '') {
         if ($expected -ceq '' -or [PickerProbe]::HasExactText($w,[uint32]$p.Id,$expected)) { return $w }
     }
 }
+$unreal=Join-Path $docs 'Unreal 雪.exe'
+$unrealPakFolder=Join-Path $docs 'Unreal 雪/Content/Paks'
+$unrealMixed=Join-Path $docs 'Mixed Unreal 東京.exe'
+$unrealMixedPakFolder=Join-Path $docs 'Mixed Unreal 東京/Content/Paks'
+$unrealPak=Join-Path $unrealPakFolder 'Unreal.pak'
+$unrealMixedPak=Join-Path $unrealMixedPakFolder 'Mixed.pak'
+foreach ($folder in @($unrealPakFolder,$unrealMixedPakFolder)) { [void][IO.Directory]::CreateDirectory($folder) }
+Write-Header $unreal $false
+[IO.File]::WriteAllText($unrealPak,'opaque staged layout fixture')
+[IO.File]::WriteAllText($unrealMixedPak,'opaque staged layout fixture')
 $game=Join-Path $docs 'Игра 雪.exe'
 $player=Join-Path $docs 'UnityPlayer.dll'
 $wrong=Join-Path $docs 'Другой EXE.exe'
@@ -214,7 +224,8 @@ Write-Header $player $true
 [IO.File]::WriteAllText($boot,'gc-max-time-slice=3')
 [IO.File]::WriteAllText($mixedBoot,'gc-max-time-slice=3')
 [IO.File]::Copy($embedded,$mixed)
-$hashes=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken,$mixed,$mixedBoot) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+[IO.File]::Copy($embedded,$unrealMixed)
+$hashes=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken,$mixed,$mixedBoot,$unreal,$unrealPak,$unrealMixed,$unrealMixedPak) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
 $original=[string]$env:LOCALAPPDATA
 $p=$null
 try {
@@ -237,9 +248,11 @@ try {
         @{path=$game;text='Standalone Unity game. Monitoring only; no settings can be changed.'},
         @{path=$godot;text='Standalone Godot export detected. No game settings are changed.'},
         @{path=$embedded;text='Standalone Godot export detected. No game settings are changed.'},
-        @{path=$broken;text='This file did not match a supported standalone Unity or Godot layout.'},
+        @{path=$broken;text='This file did not match a recognized standalone game layout.'},
         @{path=$mixed;text='Conflicting Unity and Godot markers. No game settings are changed.'},
-        @{path=$wrong;text='This file did not match a supported standalone Unity or Godot layout.'}
+        @{path=$unreal;text='Possible packaged Unreal game. Monitoring only; no settings changed.'},
+        @{path=$unrealMixed;text='Conflicting engine layout markers. No game settings are changed.'},
+        @{path=$wrong;text='This file did not match a recognized standalone game layout.'}
     )) {
         Click $main 126
         $open=Dialog
@@ -258,8 +271,8 @@ try {
         if (OwnedButton $result 1) { Click $result 1 } else { Click $result 2 }
         [void](Await { -not [PickerProbe]::IsWindow($result) } 'dismissed classification')
     }
-    $after=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken,$mixed,$mixedBoot) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
-    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 10) {
+    $after=@(@($game,$wrong,$player,$boot,$godot,$pck,$embedded,$broken,$mixed,$mixedBoot,$unreal,$unrealPak,$unrealMixed,$unrealMixedPak) | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+    if (($hashes -join ':') -cne ($after -join ':') -or @(Get-ChildItem -LiteralPath $docs -Recurse -File -Force).Count -ne 14) {
         throw 'Selected files or directory changed.'
     }
     if (-not [PickerProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) -or -not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'App did not close normally.' }
@@ -275,4 +288,4 @@ try {
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Write-Output 'FRAMEPRESET_GODOT_CONFLICT_INSTALLED_PASS uninstall=yes embedded=hint invalid_footer=refused conflicting=reported sidecar=hint unity=hint cancel=silent inputs=unchanged'
+Write-Output 'FRAMEPRESET_GODOT_CONFLICT_INSTALLED_PASS uninstall=yes embedded=hint invalid_footer=refused conflicting=reported sidecar=hint unity=hint cancel=silent inputs=unchanged unreal=hint mixed_unreal=reported'

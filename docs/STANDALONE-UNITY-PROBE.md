@@ -24,3 +24,17 @@ It does not read the pack index or its assets. Section-only and post-signed
 layouts without a recognized footer may be unknown. If Unity and Godot markers
 both match, the picker reports conflicting markers rather than guessing.
 None of these results enables edits, launches the game or verifies its identity.
+
+## Optional Unreal packaged-layout hint
+
+The explicit executable picker also recognizes a narrow x64 Windows root
+packaging layout: a selected executable, an exactly same-named project
+directory, and a complete bounded listing of its `Content/Paks` directory
+with at least one regular nonempty `.pak` file. See Epic's
+[packaging guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/packaging-your-project).
+Only filesystem metadata is checked for package files; no contents, asset
+indices, or engine code are opened. This is a layout hint, not a confirmed
+engine/version, supported optimization profile, or proof of absent
+anti-cheat. The other existing engine probes remain monitor-only. If more
+than one layout matches, no single engine is inferred. Direct inner
+binaries, alternate package formats and non-x64 layouts may remain unknown.

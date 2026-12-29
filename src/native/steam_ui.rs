@@ -262,18 +262,14 @@ pub unsafe fn command(w:HWND,id:u16){
         }
         SCAN=>start(w,None,false),
         GAME_EXE if visible()=>{
+            use crate::steam_discovery::{standalone_monitor_hint, StandaloneHint::*};
             let outcome=match super::csv_file::pick_game(w,label(GAME_EXE)) {
                 Ok(None)=>return,
-                Ok(Some(path))=>{
-                    let selected=std::path::Path::new(&path);
-                    let unity=crate::steam_discovery::standalone_unity_monitor_hint(selected);
-                    let godot=crate::steam_discovery::standalone_godot_monitor_hint(selected);
-                    (unity,godot)
-                }
-                Err(_)=>(false,false),
+                Ok(Some(path))=>standalone_monitor_hint(std::path::Path::new(&path)),
+                Err(_)=>Unknown,
             };
             let status=match outcome {
-                (true,false)=>{
+                Unity=>{
                 tr(["Standalone Unity game. Monitoring only; no settings can be changed.",
                     "Игра Unity. Только наблюдение: настройки не меняются.",
                     "Juego Unity independiente. Solo supervisión; no se cambian ajustes.",
@@ -285,7 +281,7 @@ pub unsafe fn command(w:HWND,id:u16){
                     "Bağımsız Unity oyunu. Yalnızca izleme; ayarlar değişmez.",
                     "Samodzielna gra Unity. Tylko monitorowanie; bez zmian ustawień."])
                 }
-                (false,true)=>tr(["Standalone Godot export detected. No game settings are changed.",
+                Godot=>tr(["Standalone Godot export detected. No game settings are changed.",
                     "Обнаружена сборка Godot. Настройки игры не меняются.",
                     "Exportación independiente de Godot detectada. No se cambian ajustes.",
                     "Exportação independente do Godot detectada. Nenhuma configuração será alterada.",
@@ -295,7 +291,7 @@ pub unsafe fn command(w:HWND,id:u16){
                     "単体の Godot エクスポートを検出しました。ゲーム設定は変更しません。",
                     "Bağımsız Godot dışa aktarımı algılandı. Oyun ayarları değiştirilmez.",
                     "Wykryto samodzielny eksport Godot. Ustawienia gry pozostają bez zmian."]),
-                (true,true)=>tr(["Conflicting Unity and Godot markers. No game settings are changed.",
+                UnityGodotConflict=>tr(["Conflicting Unity and Godot markers. No game settings are changed.",
                     "Обнаружены признаки и Unity, и Godot. Настройки игры не меняются.",
                     "Se detectaron indicios de Unity y Godot. No se cambian ajustes.",
                     "Foram detectados sinais de Unity e Godot. Nenhuma configuração será alterada.",
@@ -305,16 +301,36 @@ pub unsafe fn command(w:HWND,id:u16){
                     "Unity と Godot の両方の特徴が検出されました。ゲーム設定は変更しません。",
                     "Hem Unity hem Godot belirtileri algılandı. Oyun ayarları değiştirilmez.",
                     "Wykryto oznaki Unity i Godot. Ustawienia gry pozostają bez zmian."]),
-                _=>tr(["This file did not match a supported standalone Unity or Godot layout.",
-                    "Файл не соответствует поддерживаемой сборке Unity или Godot.",
-                    "El archivo no coincide con un formato independiente admitido de Unity o Godot.",
-                    "O arquivo não corresponde a um formato independente compatível do Unity ou Godot.",
-                    "Die Datei entspricht keinem unterstützten Unity- oder Godot-Export.",
-                    "Le fichier ne correspond pas à un export Unity ou Godot compatible.",
-                    "此文件与受支持的独立 Unity 或 Godot 布局不匹配。",
-                    "対応する単体の Unity または Godot の構成と一致しませんでした。",
-                    "Dosya, desteklenen bağımsız Unity veya Godot düzeniyle eşleşmedi.",
-                    "Plik nie pasuje do obsługiwanego układu Unity ani Godot."]),
+                Unreal=>tr(["Possible packaged Unreal game. Monitoring only; no settings changed.",
+                    "Похоже на сборку Unreal. Только наблюдение: настройки не меняются.",
+                    "Posible juego empaquetado con Unreal. Solo supervisión; sin cambios.",
+                    "Possível jogo Unreal empacotado. Só monitoramento; sem alterações.",
+                    "Mögliches Unreal-Spiel. Nur Überwachung, keine Änderungen.",
+                    "Jeu Unreal empaqueté possible. Surveillance seule, sans modification.",
+                    "可能是 Unreal 打包游戏。仅监测，不修改设置。",
+                    "Unreal のパッケージ構成の可能性があります。監視のみ。",
+                    "Olası Unreal paketi. Yalnızca izleme; ayarlar değişmez.",
+                    "Możliwa kompilacja Unreal. Tylko monitorowanie, bez zmian."]),
+                MultipleMarkers=>tr(["Conflicting engine layout markers. No game settings are changed.",
+                    "Обнаружены признаки разных движков. Настройки игры не меняются.",
+                    "Indicios de motores incompatibles. No se cambian ajustes.",
+                    "Indícios conflitantes de engines. Nenhuma configuração será alterada.",
+                    "Widersprüchliche Engine-Merkmale. Keine Einstellungen geändert.",
+                    "Indices de moteurs contradictoires. Aucun réglage modifié.",
+                    "检测到冲突的引擎特征。不修改游戏设置。",
+                    "複数のエンジンの特徴が競合しています。設定は変更しません。",
+                    "Çelişen motor belirtileri. Oyun ayarları değiştirilmez.",
+                    "Sprzeczne cechy silników. Ustawienia gry pozostają bez zmian."]),
+                Unknown=>tr(["This file did not match a recognized standalone game layout.",
+                    "Файл не соответствует распознаваемой автономной сборке игры.",
+                    "El archivo no coincide con un formato de juego reconocido.",
+                    "O arquivo não corresponde a um formato de jogo reconhecido.",
+                    "Die Datei entspricht keinem erkannten eigenständigen Spiel.",
+                    "Ce fichier ne correspond à aucun format de jeu reconnu.",
+                    "此文件与已识别的独立游戏布局不匹配。",
+                    "認識可能な単体ゲームの構成と一致しませんでした。",
+                    "Dosya, tanınan bağımsız oyun düzeniyle eşleşmedi.",
+                    "Plik nie pasuje do rozpoznawanego układu samodzielnej gry."]),
             };
             MessageBoxW(w,utf16(status).as_ptr(),utf16(label(GAME_EXE)).as_ptr(),0x40);
         }
