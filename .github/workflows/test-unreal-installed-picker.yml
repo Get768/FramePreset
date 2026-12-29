@@ -1,0 +1,27 @@
+name: Qualify installed picker for packaged Unreal layout hints
+on:
+  push:
+    branches: [rust-unreal-installed-picker-qa-wip]
+    paths: ['.github/workflows/test-unreal-installed-picker.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-unreal-installed-picker-qa-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install exact app and exercise native EXE picker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '900a2c3f594229bc2f78732b907615e929fa3c14') { throw 'Unexpected parent' }
+          $paths = @(git diff --name-only HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-unreal-installed-picker.yml') { throw 'Unexpected installer qualification change scope' }
+          ./tools/windows/build-native-rust.ps1
+          ./tools/windows/test-resealed-installed-game-picker.ps1
