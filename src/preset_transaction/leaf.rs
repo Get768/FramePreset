@@ -74,6 +74,33 @@ fn read_for_slot(
     Ok((leaf, bytes))
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NamedObservation {
+    slot: Slot,
+    leaf: Leaf,
+    profile: Vec<u16>,
+    parent: Vec<u16>,
+    name: Vec<u16>,
+}
+
+fn read_exact_staged<H>(
+    approved: Slot, handle: &mut H,
+    mut inspect: impl FnMut(&H) -> io::Result<NamedObservation>,
+    read_leaf: impl FnOnce(&mut H) -> io::Result<(Leaf, Vec<u8>)>,
+) -> io::Result<(Leaf, Vec<u8>)> {
+    let first = inspect(handle)?;
+    if !valid(first.leaf) || !slot_name::matches_staged_config(
+        approved, first.slot, first.leaf.id, &first.profile, &first.parent, &first.name,
+    ) {
+        return Err(slot_refused());
+    }
+    let (leaf, bytes) = read_leaf(handle)?;
+    if !consistent(first.leaf, leaf, bytes.len()) || inspect(handle)? != first {
+        return Err(slot_refused());
+    }
+    Ok((leaf, bytes))
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -197,25 +224,13 @@ mod windows {
     pub(in super::super) fn read_staged_config(
         approved: Slot, profile: &File, parent: &File, file: &mut File,
     ) -> io::Result<(Leaf, Vec<u8>)> {
-        let inspect = |file: &File| -> io::Result<_> {
-            let dirs = observe_slot(profile, parent)?;
-            let info = observe(file)?;
-            let profile_name = normalized_name(profile)?;
-            let parent_name = normalized_name(parent)?;
-            let file_name = normalized_name(file)?;
-            if !valid(info) || !slot_name::matches_staged_config(
-                approved, dirs, info.id, &profile_name, &parent_name, &file_name,
-            ) {
-                return Err(refused());
-            }
-            Ok((info, profile_name, parent_name, file_name))
-        };
-        let first = inspect(file)?;
-        let (info, bytes) = read_with_approved_dirs(approved, profile, parent, file)?;
-        if first.0 != info || inspect(file)? != first {
-            return Err(refused());
-        }
-        Ok((info, bytes))
+        read_exact_staged(approved, file, |file| Ok(NamedObservation {
+            slot: observe_slot(profile, parent)?,
+            leaf: observe(file)?,
+            profile: normalized_name(profile)?,
+            parent: normalized_name(parent)?,
+            name: normalized_name(file)?,
+        }), |file| read_with_approved_dirs(approved, profile, parent, file))
     }
 
     #[cfg(test)]
@@ -374,4 +389,47 @@ fn rejects_truncated_out_of_range_or_noncanonical_name_results() {
     }
     assert!(bounded_name(&[b'a' as u16, 0], 1).is_none());
     assert!(bounded_name(&[b'\\' as u16, 0xd800, 0], 2).is_none());
+}
+
+
+#[cfg(test)]
+#[test]
+fn staged_snapshot_requires_stable_names_and_metadata() {
+    fn observation(root: &str) -> NamedObservation {
+        let id = |v| Identity { volume: 1, file: [v; 16] };
+        let parent = format!(r"{root}\config-0.10");
+        NamedObservation {
+            slot: Slot { profile: id(1), parent: id(2) },
+            leaf: Leaf { id: id(3), size: 2, last_write: 5, links: 1, attrs: 0 },
+            profile: root.encode_utf16().collect(),
+            parent: parent.encode_utf16().collect(),
+            name: format!(r"{parent}\config.xml").encode_utf16().collect(),
+        }
+    }
+
+    let original = observation(r"\Profiles\東京");
+    let mut renamed = observation(r"\Profiles\Other");
+    assert_eq!(renamed.slot, original.slot);
+    let read = |state: &mut (NamedObservation, bool)| {
+        assert!(!state.1);
+        state.1 = true;
+        Ok((state.0.leaf, b"ok".to_vec()))
+    };
+    let mut state = (original.clone(), false);
+    assert_eq!(read_exact_staged(original.slot, &mut state, |s| Ok(s.0.clone()), read)
+        .unwrap().1, b"ok");
+    for after in [renamed.clone(), {
+        let mut changed = original.clone();
+        changed.leaf.last_write += 1;
+        changed
+    }] {
+        state = (original.clone(), false);
+        assert!(read_exact_staged(original.slot, &mut state,
+            |s| Ok(if s.1 { after.clone() } else { s.0.clone() }), read).is_err());
+        assert!(state.1);
+    }
+    renamed.name = r"\Profiles\Other\config.xml".encode_utf16().collect();
+    state = (renamed, false);
+    assert!(read_exact_staged(original.slot, &mut state, |s| Ok(s.0.clone()), read).is_err());
+    assert!(!state.1);
 }
