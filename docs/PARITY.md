@@ -42,7 +42,12 @@ The recovery model distinguishes pending apply, applied, pending restore,
 and restored. Only pending work can propose a replacement. A restarted
 completed operation never reasserts its change, and an explicit restore
 requires persisting a new phase before any replacement. This model does not
-write files or persist journal records.
+write files or persist journal records. A bounded internal record codec now
+round-trips both exact snapshots, the phase and the approved-slot binding.
+It rejects malformed, truncated or accidentally damaged records; its checksum
+is not authentication. Opening and durably replacing a journal file, verifying
+its owner and target, and recovering after a real process interruption are
+still separate requirements.
 
 ## Apples-to-apples benchmark
 

@@ -2,6 +2,9 @@
 //! verified durable backup, locking and replacement are separate responsibilities.
 //! A decision never opens a file or authorizes a write by itself.
 
+#[path = "preset_transaction/journal.rs"]
+mod journal;
+
 pub(super) const MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
