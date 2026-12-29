@@ -38,6 +38,12 @@ foreign edit, occupied destination or uncertain result is not permission to
 overwrite. Restartable recovery, exact byte restoration, file replacement
 and a real game's behavior still need separate tests.
 
+The recovery model distinguishes pending apply, applied, pending restore,
+and restored. Only pending work can propose a replacement. A restarted
+completed operation never reasserts its change, and an explicit restore
+requires persisting a new phase before any replacement. This model does not
+write files or persist journal records.
+
 ## Apples-to-apples benchmark
 
 Use the same interactive Windows machine, user, DPI, power scheme, OS build and foreground workload, ideally without other active applications. Configure neither build to capture frames: both runs must be dashboard idle or only the system HUD. Launch installed **release** builds, not development Python vs optimized Rust. The harness changes the child process's `LOCALAPPDATA` to a new temporary directory so the prior app's existing configuration isn't used. It does not start a game or configure a collector.

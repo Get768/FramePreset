@@ -83,3 +83,111 @@ mod tests {
         }
     }
 }
+
+/// Logical state of an approved, single-file transaction. The caller must
+/// durably persist and verify every phase change before using that phase.
+/// This module does not store a journal or bind it to a filesystem identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)] // Not connected to the read-only preview.
+pub(super) enum Phase {
+    PendingApply,
+    Applied,
+    PendingRestore,
+    Restored,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Recovery<'a> {
+    RefuseInvalid,
+    RefuseConflict,
+    Stable,
+    Persist(Phase),
+    ReplaceWith(&'a [u8]),
+}
+
+/// Recover from the last durable phase and a fresh observation. A replacement
+/// is not acknowledgement: read the resulting bytes back and call again
+/// with the same phase before persisting completion. Completed operations
+/// never issue a write, even when the file exactly matches the other snapshot.
+#[allow(dead_code)] // No production writer.
+pub(super) fn recover<'a>(
+    phase: Phase, before: &'a [u8], proposed: &'a [u8], current: &[u8],
+) -> Recovery<'a> {
+    let (intent, done, pending) = match phase {
+        Phase::PendingApply => (Intent::Apply, Phase::Applied, true),
+        Phase::Applied => (Intent::Apply, Phase::Applied, false),
+        Phase::PendingRestore => (Intent::Restore, Phase::Restored, true),
+        Phase::Restored => (Intent::Restore, Phase::Restored, false),
+    };
+    match decide(before, proposed, current, intent) {
+        Decision::RefuseInvalid => Recovery::RefuseInvalid,
+        Decision::RefuseConflict => Recovery::RefuseConflict,
+        Decision::AlreadyAtDestination if pending => Recovery::Persist(done),
+        Decision::AlreadyAtDestination => Recovery::Stable,
+        Decision::ReplaceWith(bytes) if pending => Recovery::ReplaceWith(bytes),
+        Decision::ReplaceWith(_) => Recovery::RefuseConflict,
+    }
+}
+
+/// An explicit undo command is separate from restart recovery. Persist the
+/// returned pending state before any write. If the original is already
+/// present, close the transaction with no replacement.
+#[allow(dead_code)] // No production writer.
+pub(super) fn begin_restore(
+    phase: Phase, before: &[u8], proposed: &[u8], current: &[u8],
+) -> Recovery<'static> {
+    match decide(before, proposed, current, Intent::Restore) {
+        Decision::RefuseInvalid => Recovery::RefuseInvalid,
+        _ if phase != Phase::Applied => Recovery::RefuseConflict,
+        Decision::RefuseConflict => Recovery::RefuseConflict,
+        Decision::AlreadyAtDestination => Recovery::Persist(Phase::Restored),
+        Decision::ReplaceWith(_) => Recovery::Persist(Phase::PendingRestore),
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::{begin_restore, recover, Phase::*, Recovery::*};
+    const OLD: &[u8] = b"; Original\r\nquality=3\r\n";
+    const NEW: &[u8] = b"; Original\r\nquality=1\r\n";
+
+    #[test]
+    fn restart_each_side_of_each_replacement() {
+        assert_eq!(recover(PendingApply, OLD, NEW, OLD), ReplaceWith(NEW));
+        assert_eq!(recover(PendingApply, OLD, NEW, NEW), Persist(Applied));
+        assert_eq!(recover(Applied, OLD, NEW, NEW), Stable);
+        assert_eq!(begin_restore(Applied, OLD, NEW, NEW), Persist(PendingRestore));
+        assert_eq!(recover(PendingRestore, OLD, NEW, NEW), ReplaceWith(OLD));
+        assert_eq!(recover(PendingRestore, OLD, NEW, OLD), Persist(Restored));
+        assert_eq!(recover(Restored, OLD, NEW, OLD), Stable);
+    }
+
+    #[test]
+    fn clean_restart_never_reasserts_a_finished_operation() {
+        assert_eq!(recover(Applied, OLD, NEW, OLD), RefuseConflict);
+        assert_eq!(recover(Restored, OLD, NEW, NEW), RefuseConflict);
+        assert_eq!(begin_restore(Applied, OLD, NEW, OLD), Persist(Restored));
+        for phase in [PendingApply, PendingRestore, Restored] {
+            for observed in [OLD, NEW] {
+                assert_eq!(begin_restore(phase, OLD, NEW, observed), RefuseConflict);
+            }
+        }
+    }
+
+    #[test]
+    fn all_phases_preserve_foreign_or_missing_content() {
+        for phase in [PendingApply, Applied, PendingRestore, Restored] {
+            let foreign = b"; edited externally\r\nquality=1\r\n";
+            assert_eq!(recover(phase, OLD, NEW, foreign), RefuseConflict);
+            assert_eq!(begin_restore(phase, OLD, NEW, foreign), RefuseConflict);
+            assert_eq!(recover(phase, OLD, NEW, b""), RefuseInvalid);
+            assert_eq!(begin_restore(phase, OLD, b"", OLD), RefuseInvalid);
+        }
+    }
+
+    #[test]
+    fn no_op_can_complete_without_requesting_a_write() {
+        assert_eq!(recover(PendingApply, OLD, OLD, OLD), Persist(Applied));
+        assert_eq!(begin_restore(Applied, OLD, OLD, OLD), Persist(Restored));
+    }
+}
