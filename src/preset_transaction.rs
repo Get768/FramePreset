@@ -194,3 +194,110 @@ mod recovery_tests {
         assert_eq!(begin_restore(Applied, OLD, OLD, OLD), Persist(Restored));
     }
 }
+
+/// A decoded record whose pair also passed the selected adapter's validation.
+/// This is not authorization to write: the caller still owns file identity,
+/// approval, durable storage and a checked compare-and-replace.
+#[allow(dead_code)] // Not connected to the read-only preview.
+pub(super) struct AdmittedJournal<'a>(journal::Record<'a>);
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum AdmissionError<E> {
+    InvalidRecord,
+    WrongBinding,
+    DamagedRecord,
+    NoChange,
+    Pair(E),
+}
+
+#[allow(dead_code)] // No production caller.
+impl<'a> AdmittedJournal<'a> {
+    /// The binding and the adapter's preset must come from the approved
+    /// operation, not from claims in the journal. Validate again on reopen;
+    /// never obtain recovery directives from just a matching CRC or slot ID.
+    pub(super) fn admit<E>(
+        bytes: &'a [u8],
+        binding: [u8; 32],
+        check_pair: impl FnOnce(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<Self, AdmissionError<E>> {
+        let record = journal::decode(bytes, binding).map_err(|error| match error {
+            journal::Error::Invalid => AdmissionError::InvalidRecord,
+            journal::Error::WrongBinding => AdmissionError::WrongBinding,
+            journal::Error::Damaged => AdmissionError::DamagedRecord,
+        })?;
+        if record.before == record.proposed {
+            return Err(AdmissionError::NoChange);
+        }
+        check_pair(record.before, record.proposed).map_err(AdmissionError::Pair)?;
+        Ok(Self(record))
+    }
+
+    pub(super) fn restart(&self, current: &[u8]) -> Recovery<'a> {
+        recover(self.0.phase, self.0.before, self.0.proposed, current)
+    }
+
+    pub(super) fn request_undo(&self, current: &[u8]) -> Recovery<'static> {
+        begin_restore(self.0.phase, self.0.before, self.0.proposed, current)
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    const KEY: [u8; 32] = [41; 32];
+    const OLD: &[u8] = b"; unchanged\r\nquality=3\r\n";
+    const NEW: &[u8] = b"; unchanged\r\nquality=1\r\n";
+    const FOREIGN: &[u8] = b"; edited\r\nquality=1\r\n";
+
+    fn record(phase: Phase, proposed: &[u8]) -> Vec<u8> {
+        journal::encode(journal::Record { binding: KEY, phase, before: OLD, proposed }).unwrap()
+    }
+
+    fn exact_pair(before: &[u8], proposed: &[u8]) -> Result<(), ()> {
+        if before == OLD && proposed == NEW { Ok(()) } else { Err(()) }
+    }
+
+    #[test]
+    fn exact_pair_admission_precedes_replay_and_undo() {
+        for (phase, old_result, new_result) in [
+            (Phase::PendingApply, Recovery::ReplaceWith(NEW), Recovery::Persist(Phase::Applied)),
+            (Phase::Applied, Recovery::RefuseConflict, Recovery::Stable),
+            (Phase::PendingRestore, Recovery::Persist(Phase::Restored), Recovery::ReplaceWith(OLD)),
+            (Phase::Restored, Recovery::Stable, Recovery::RefuseConflict),
+        ] {
+            let bytes = record(phase, NEW);
+            let session = AdmittedJournal::admit(&bytes, KEY, exact_pair).unwrap();
+            assert_eq!(session.restart(OLD), old_result);
+            assert_eq!(session.restart(NEW), new_result);
+            assert_eq!(session.restart(FOREIGN), Recovery::RefuseConflict);
+            assert_eq!(session.request_undo(NEW), if phase == Phase::Applied {
+                Recovery::Persist(Phase::PendingRestore)
+            } else {
+                Recovery::RefuseConflict
+            });
+        }
+    }
+
+    #[test]
+    fn valid_record_with_an_unapproved_pair_is_rejected() {
+        let bytes = record(Phase::PendingApply, FOREIGN);
+        assert!(matches!(AdmittedJournal::admit(&bytes, KEY, exact_pair),
+                         Err(AdmissionError::Pair(()))));
+    }
+
+    #[test]
+    fn invalid_binding_damage_and_no_change_do_not_reach_adapter() {
+        let bytes = record(Phase::PendingRestore, NEW);
+        let unexpected = |_: &[u8], _: &[u8]| -> Result<(), ()> { panic!("adapter invoked") };
+        assert!(matches!(AdmittedJournal::admit(&bytes, [42; 32], unexpected),
+                         Err(AdmissionError::WrongBinding)));
+        let mut damaged = bytes;
+        damaged[50] ^= 1;
+        assert!(matches!(AdmittedJournal::admit(&damaged, KEY, unexpected),
+                         Err(AdmissionError::DamagedRecord)));
+        assert!(matches!(AdmittedJournal::admit(&damaged[..32], KEY, unexpected),
+                         Err(AdmissionError::InvalidRecord)));
+        assert!(matches!(AdmittedJournal::admit(&record(Phase::PendingApply, OLD), KEY, unexpected),
+                         Err(AdmissionError::NoChange)));
+    }
+}
