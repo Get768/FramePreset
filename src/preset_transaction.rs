@@ -8,6 +8,8 @@ mod journal;
 mod target;
 #[path = "preset_transaction/leaf.rs"]
 mod leaf;
+#[path = "preset_transaction/slot_name.rs"]
+mod slot_name;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
 
