@@ -8,7 +8,9 @@ The importer accepts UTF-8 and UTF-16 with a byte-order mark. It can also read
 UTF-16 without a mark when the recording starts with a recognizable ASCII
 column header. Malformed UTF-8 or UTF-16 is rejected, including in unused
 columns; re-export the recording as UTF-8 rather than editing individual rows.
-The per-line limit counts characters, not the ending CR or LF.
+The per-line limit counts characters, not the ending CR or LF. Rows with a
+zero swap-chain address are counted as rejected, not grouped into a measured
+stream.
 
 For a side-by-side comparison of two single-stream recordings, use [Compare recordings](COMPARE.md).
 

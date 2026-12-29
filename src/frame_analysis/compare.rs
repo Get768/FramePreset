@@ -70,7 +70,7 @@ pub fn analyze(reader:impl Read)->Result<Run,Reject>{
         if row.len()!=cols.width{return Err(Reject::InvalidTrace);}
         let get=|idx:usize|row[idx].trim();
         let id=(parse_pid(get(cols.pid)).ok_or(Reject::InvalidTrace)?,
-                parse_chain(get(cols.chain)).filter(|n|*n!=0).ok_or(Reject::InvalidTrace)?);
+                parse_chain(get(cols.chain)).ok_or(Reject::InvalidTrace)?);
         if identity.is_some_and(|x|x!=id){return Err(Reject::MixedStreams);}
         app.note(app_col.map(get))?;
         runtime.note(runtime_col.map(get))?;
@@ -144,6 +144,13 @@ mod tests{
     const BEFORE:&str=include_str!("../../examples/synthetic-compare-before.csv");
     const AFTER:&str=include_str!("../../examples/synthetic-compare-after.csv");
     fn run(s:&str)->Result<Run,Reject>{analyze(s.as_bytes())}
+    #[test]fn rejects_zero_swap_chain_address() {
+        let first = BEFORE.lines().nth(1).unwrap();
+        let chain = parse_record(first).unwrap()[2].clone();
+        assert!(parse_chain(&chain).is_some());
+        assert!(matches!(run(&BEFORE.replace(&chain,"0x0")),Err(Reject::InvalidTrace)));
+    }
+
     #[test]fn compares_big_endian_recording_without_bom() {
         let be: Vec<u8> = BEFORE.encode_utf16().flat_map(u16::to_be_bytes).collect();
         let same = pair(analyze(be.as_slice()).unwrap(), run(BEFORE).unwrap()).unwrap();

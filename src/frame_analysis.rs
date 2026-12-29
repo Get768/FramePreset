@@ -237,7 +237,7 @@ fn parse_pid(s: &str) -> Option<u32> {
 fn parse_chain(s: &str) -> Option<u64> {
     let digits = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
     if digits.is_empty() || digits.len() > 16 || !digits.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
-    u64::from_str_radix(digits, 16).ok()
+    u64::from_str_radix(digits, 16).ok().filter(|&address| address != 0)
 }
 
 fn number(s: &str, low: f64, high: f64) -> Option<f64> {
@@ -503,6 +503,20 @@ mod tests {
         assert_eq!((s.swapchain.as_deref(),s.samples,s.history_ms),(Some("0x10"),2,vec![10.,12.]));
         assert_eq!(analyze_csv(fixture.as_bytes(),Some(43)).unwrap().fps,Some(10.));
         assert!(matches!(FrameAnalyzer::new(Some(0)),Err(Error::InvalidPid)));
+    }
+
+    #[test]
+    fn zero_address_rows_do_not_form_a_swap_chain() {
+        let unknown=row(42,"0x0000",0,250);
+        let fixture=format!("{HEADER}{unknown}{}{}",
+                            row(42,"0X0",1,500),row(42,"0x30",2,16));
+        for pid in [None,Some(42)] {
+            let got=analyze_csv(fixture.as_bytes(),pid).unwrap();
+            assert_eq!(got.swapchain.as_deref(),Some("0x30"));
+            assert_eq!((got.samples,got.skipped_rows,got.frame_ms),(1,2,Some(16.)));
+            assert!(matches!(analyze_csv(format!("{HEADER}{unknown}").as_bytes(),pid),
+                             Err(Error::NoValidIntervals)));
+        }
     }
 
     #[test]
