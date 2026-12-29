@@ -2,7 +2,7 @@
 //! validate the path chain, profile, volume locality, game, or a write lease.
 #![allow(dead_code)] // Not connected to preview or to a production adapter.
 
-use super::{target::{Identity, Slot}, MAX_BYTES};
+use super::{slot_name::{self, MAX_PATH_UNITS}, target::{Identity, Slot}, MAX_BYTES};
 use std::io;
 
 const DIRECTORY: u32 = 0x10;
@@ -41,6 +41,14 @@ fn slot_from_dirs(profile: Leaf, parent: Leaf) -> Option<Slot> {
 
 fn consistent(first: Leaf, last: Leaf, bytes: usize) -> bool {
     valid(first) && first == last && first.size == bytes as u64
+}
+
+fn bounded_name(buf: &[u16], reported: usize) -> Option<&[u16]> {
+    if reported == 0 || reported > MAX_PATH_UNITS || buf.get(reported) != Some(&0) {
+        return None;
+    }
+    let name = &buf[..reported];
+    slot_name::normal_path(name).then_some(name)
 }
 
 fn slot_refused() -> io::Error {
@@ -84,10 +92,15 @@ mod windows {
     // https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex
     const FILE_ID_INFO_CLASS: i32 = 0x12;
     const FILE_TYPE_DISK: u32 = 1;
+    // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew
+    const NORMALIZED_VOLUME_RELATIVE: u32 = 0x4; // FILE_NAME_NORMALIZED | VOLUME_NAME_NONE
+
 
     #[link(name = "kernel32")]
     extern "system" {
         fn GetFileType(handle: *mut c_void) -> u32;
+        fn GetFinalPathNameByHandleW(handle: *mut c_void, output: *mut u16,
+                                     units: u32, flags: u32) -> u32;
         fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32,
                                        output: *mut c_void, size: u32) -> i32;
     }
@@ -163,6 +176,48 @@ mod windows {
         read_for_slot(approved, || observe_slot(profile, parent), || read(file))
     }
 
+    fn normalized_name(file: &File) -> io::Result<Vec<u16>> {
+        let mut buf = [u16::MAX; MAX_PATH_UNITS + 1];
+        // Success excludes the terminator; an insufficient buffer reports
+        // the needed size including its terminator. Never retry with an
+        // unbounded buffer or fall back to a caller-supplied path.
+        let reported = unsafe { GetFinalPathNameByHandleW(
+            file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, NORMALIZED_VOLUME_RELATIVE,
+        ) };
+        if reported == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        bounded_name(&buf, reported as usize).map(|name| name.to_vec()).ok_or_else(refused)
+    }
+
+    /// Check the exact staged profile names before and after the read.
+    /// Callers must still prove an ordinary chain on a fixed local NTFS volume;
+    /// normalized names alone can hide a reparse traversal. No write permission
+    /// or installed-game identity follows from a successful read.
+    pub(in super::super) fn read_staged_config(
+        approved: Slot, profile: &File, parent: &File, file: &mut File,
+    ) -> io::Result<(Leaf, Vec<u8>)> {
+        let inspect = |file: &File| -> io::Result<_> {
+            let dirs = observe_slot(profile, parent)?;
+            let info = observe(file)?;
+            let profile_name = normalized_name(profile)?;
+            let parent_name = normalized_name(parent)?;
+            let file_name = normalized_name(file)?;
+            if !valid(info) || !slot_name::matches_staged_config(
+                approved, dirs, info.id, &profile_name, &parent_name, &file_name,
+            ) {
+                return Err(refused());
+            }
+            Ok((info, profile_name, parent_name, file_name))
+        };
+        let first = inspect(file)?;
+        let (info, bytes) = read_with_approved_dirs(approved, profile, parent, file)?;
+        if first.0 != info || inspect(file)? != first {
+            return Err(refused());
+        }
+        Ok((info, bytes))
+    }
+
     #[cfg(test)]
     #[test]
     fn held_directories_distinguish_sibling_slots_and_refuse_files() {
@@ -173,14 +228,18 @@ mod windows {
             fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
         }
         let tick = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("FramePreset dirs {} {tick}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("FramePreset dirs Настройки 東京 {} {tick}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let root = Scratch(root);
-        let one = root.0.join("Настройки 東京");
+        let one = root.0.join("config-0.10");
         let two = root.0.join("Other");
         fs::create_dir(&one).unwrap();
         fs::create_dir(&two).unwrap();
-        let file = one.join("Control.xml");
+        let file = one.join("config.xml");
+        let near = one.join("config copy.xml");
+        let fallback = root.0.join("config.xml");
+        fs::write(&near, b"<fixture />").unwrap();
+        fs::write(&fallback, b"<fixture />").unwrap();
         fs::write(&file, b"<fixture />").unwrap();
         // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, documented
         // directory opening flags, not a request for backup privileges.
@@ -202,6 +261,15 @@ mod windows {
             io::ErrorKind::InvalidData
         );
         assert_eq!(leaf.stream_position().unwrap(), 3);
+        assert_eq!(read_staged_config(expected, &profile, &parent, &mut leaf).unwrap().1,
+                   b"<fixture />");
+        for wrong in [&near, &fallback] {
+            let mut handle = open(wrong);
+            handle.seek(std::io::SeekFrom::Start(3)).unwrap();
+            assert!(read_staged_config(expected, &profile, &parent, &mut handle).is_err());
+            assert_eq!(handle.stream_position().unwrap(), 3);
+            assert_eq!(fs::read(wrong).unwrap(), b"<fixture />");
+        }
         assert!(observe_slot(&profile, &profile).is_err());
         assert!(observe_slot(&profile, &open(&file)).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"<fixture />");
@@ -294,4 +362,16 @@ fn slot_guard_refuses_sibling_without_read_and_drops_changed_snapshot() {
     }).is_err());
     assert!(read_for_slot(slot, || Ok(slot), || Ok((leaf, vec![1]))).is_err());
     assert_eq!(read_for_slot(slot, || Ok(slot), read).unwrap(), (leaf, b"ok".to_vec()));
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_truncated_out_of_range_or_noncanonical_name_results() {
+    let buf = [b'\\' as u16, b'a' as u16, 0, u16::MAX];
+    assert_eq!(bounded_name(&buf, 2), Some(&buf[..2]));
+    for length in [0, 1, 3, 4, MAX_PATH_UNITS + 1, usize::MAX] {
+        assert!(bounded_name(&buf, length).is_none());
+    }
+    assert!(bounded_name(&[b'a' as u16, 0], 1).is_none());
+    assert!(bounded_name(&[b'\\' as u16, 0xd800, 0], 2).is_none());
 }
