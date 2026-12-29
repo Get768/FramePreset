@@ -23,3 +23,11 @@ mod staged_preview;
 
 Run the test binary with filter `approved_staged_bytes_alone_reach_xml_preview`.
 Do not add this scratch-only module to the Windows application.
+
+On Windows, the same test module also supplies
+`native_staged_xml_preview_uses_held_handles_without_writing`.
+Run it on a disposable fixed local NTFS workspace. It creates its own
+Unicode test profile and uses real Windows handles to read the versioned
+configuration, checks the exact in-memory proposal, refuses a root fallback,
+and preserves an intervening fixture edit. It does not open a real game,
+install the application, validate live FPS, or perform a settings transaction.
