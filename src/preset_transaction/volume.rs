@@ -21,17 +21,10 @@ impl VolumeRoot {
     }
 }
 
-pub(super) fn root_from_handle_name(buf: &[u16], reported: usize) -> Option<VolumeRoot> {
-    if !(ROOT_UNITS + 1..=VOLUME_PATH_UNITS).contains(&reported)
-        || buf.get(reported) != Some(&0)
-    {
-        return None;
-    }
-    let name = &buf[..reported];
+fn canonical_root(name: &[u16]) -> Option<VolumeRoot> {
     let prefix = r"\\?\Volume{";
-    if !name[..prefix.len()].iter().copied().eq(prefix.bytes().map(u16::from))
-        || name[47] != u16::from(b'}')
-        || !slot_name::normal_path(&name[48..])
+    if name.len()<ROOT_UNITS || !name[..prefix.len()].iter().copied().eq(prefix.bytes().map(u16::from))
+        || name[47] != u16::from(b'}') || name[48] != u16::from(b'\\')
     {
         return None;
     }
@@ -48,6 +41,24 @@ pub(super) fn root_from_handle_name(buf: &[u16], reported: usize) -> Option<Volu
         }
     }
     Some(VolumeRoot(root))
+}
+
+pub(super) fn root_from_handle_name(buf: &[u16], reported: usize) -> Option<VolumeRoot> {
+    if !(ROOT_UNITS + 1..=VOLUME_PATH_UNITS).contains(&reported)
+        || buf.get(reported) != Some(&0)
+    {
+        return None;
+    }
+    let name = &buf[..reported];
+    if !slot_name::normal_path(&name[48..]) { return None; }
+    canonical_root(name)
+}
+
+// A volume root directory has exactly the GUID root name. Keep this
+// separate from leaf/ordinary-directory parsing, which still refuses roots.
+pub(super) fn root_from_root_name(buf: &[u16], reported: usize) -> Option<VolumeRoot> {
+    if reported != ROOT_UNITS || buf.get(reported)!=Some(&0) { return None; }
+    canonical_root(&buf[..reported])
 }
 
 pub(super) fn admitted(root: VolumeRoot, drive_type: u32, fs: &[u16]) -> Option<VolumeRoot> {
@@ -111,6 +122,20 @@ mod tests {
         assert!(root_from_handle_name(&buf, VOLUME_PATH_UNITS + 1).is_none());
         assert!(root_from_handle_name(&buf, buf.len() - 2).is_none());
         assert!(root(&format!("{}{}", PATH, "\\a".repeat(2200))).is_none());
+    }
+
+    #[test]
+    fn root_only_admission_does_not_weaken_leaf_admission() {
+        let expected=root(PATH).unwrap();
+        let name=expected.nul_terminated();
+        assert_eq!(root_from_root_name(&name,ROOT_UNITS),Some(expected));
+        assert!(root_from_handle_name(&name,ROOT_UNITS).is_none());
+        let child:Vec<_>=PATH.encode_utf16().chain([0]).collect();
+        assert!(root_from_root_name(&child,child.len()-1).is_none());
+        let mut bad=name;bad[48]=b'/' as u16;
+        assert!(root_from_root_name(&bad,ROOT_UNITS).is_none());
+        bad=name;bad[ROOT_UNITS]=1;
+        assert!(root_from_root_name(&bad,ROOT_UNITS).is_none());
     }
 
     #[test]

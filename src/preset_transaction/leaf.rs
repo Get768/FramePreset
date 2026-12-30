@@ -123,6 +123,59 @@ fn read_staged_children<H, T>(
     read(profile, &parent, &mut leaf)
 }
 
+// Only an independently selected exact volume-relative profile path reaches
+// this read-only walk. No journal-derived path, discovery by scanning, suffix
+// inference, alternate path, or write authority. Keep every directory handle
+// alive through the bounded read and recheck all observations afterward.
+const MAX_PROFILE_DEPTH: usize = 32;
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DirectoryObservation {
+    id: Identity,
+    root: super::volume::VolumeRoot,
+    name: Vec<u16>,
+}
+
+fn read_from_approved_ancestry<H, T>(
+    approved: Slot, root: super::volume::VolumeRoot, profile_name: &[u16],
+    root_handle: &H,
+    mut inspect: impl FnMut(&H, bool) -> io::Result<DirectoryObservation>,
+    mut open: impl FnMut(&H, &[u16]) -> io::Result<H>,
+    read: impl FnOnce(&H) -> io::Result<T>,
+) -> io::Result<T> {
+    let sep = b'\\' as u16;
+    if !slot_name::normal_path(profile_name) || approved.profile.volume==0
+        || approved.profile.file==[0;16] || approved.parent.volume!=approved.profile.volume
+        || approved.parent.file==[0;16] || approved.profile==approved.parent
+    { return Err(slot_refused()); }
+    let parts: Vec<_> = profile_name[1..].split(|&u|u==sep).collect();
+    if parts.len()>MAX_PROFILE_DEPTH { return Err(slot_refused()); }
+    let first=inspect(root_handle,true)?;
+    if first.root!=root || first.id.volume!=approved.profile.volume
+        || first.id.file==[0;16] || first.name!=[sep]
+    { return Err(slot_refused()); }
+    let mut held=Vec::with_capacity(parts.len());
+    let mut observed=vec![first];
+    let mut expected=Vec::with_capacity(profile_name.len());
+    for part in parts {
+        // Normalized path was parsed once, but open only one bounded component.
+        expected.push(sep);expected.extend_from_slice(part);
+        let child=open(held.last().unwrap_or(root_handle),part)?;
+        let item=inspect(&child,false)?;
+        if item.root!=root || item.id.volume!=approved.profile.volume
+            || item.id.file==[0;16] || item.name!=expected
+            || observed.iter().any(|entry|entry.id==item.id)
+        { return Err(slot_refused()); }
+        observed.push(item);held.push(child);
+    }
+    if observed.last().map(|x|x.id)!=Some(approved.profile){return Err(slot_refused());}
+    let value=read(held.last().ok_or_else(slot_refused)?)?;
+    if inspect(root_handle,true)?!=observed[0]{return Err(slot_refused());}
+    for (index,h) in held.iter().enumerate(){
+        if inspect(h,false)?!=observed[index+1]{return Err(slot_refused());}
+    }
+    Ok(value)
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -212,7 +265,13 @@ mod windows {
         // Exactly one literal component. FILE_OPEN never creates/truncates.
         // No write/delete access, privilege, backup intent, or path fallback.
         let name = match child { Child::VersionedDir => "config-0.10", Child::ConfigXml => "config.xml" };
-        let mut units: Vec<u16> = name.encode_utf16().collect();
+        let units: Vec<u16> = name.encode_utf16().collect();
+        open_named_child(parent,&units)
+    }
+
+    fn open_named_child(parent: &File, component: &[u16]) -> io::Result<File> {
+        if !slot_name::ordinary_component(component){return Err(refused());}
+        let mut units=component.to_vec();
         let bytes = (units.len() * 2) as u16;
         let mut name = UnicodeString { length: bytes, maximum_length: bytes, buffer: units.as_mut_ptr() };
         let mut attrs = ObjectAttributes { length: size_of::<ObjectAttributes>() as u32,
@@ -326,6 +385,10 @@ mod windows {
     // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew
     // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getdrivetypew
     fn observe_volume(file: &File) -> io::Result<super::super::volume::VolumeRoot> {
+        observe_volume_name(file,false)
+    }
+
+    fn observe_volume_name(file: &File, is_root: bool) -> io::Result<super::super::volume::VolumeRoot> {
         use super::super::volume;
         // A GUID path refers to the volume of this held handle, not a mutable
         // drive-letter alias. Remote paths without a GUID fail closed.
@@ -335,7 +398,8 @@ mod windows {
         let count = unsafe { GetFinalPathNameByHandleW(handle, name.as_mut_ptr(),
             name.len() as u32, 1) }; // FILE_NAME_NORMALIZED | VOLUME_NAME_GUID
         if count == 0 { return Err(io::Error::last_os_error()); }
-        let root = volume::root_from_handle_name(&name, count as usize).ok_or_else(refused)?;
+        let root = if is_root { volume::root_from_root_name(&name, count as usize) }
+                   else { volume::root_from_handle_name(&name, count as usize) }.ok_or_else(refused)?;
         let ok = unsafe { GetVolumeInformationByHandleW(handle, std::ptr::null_mut(),
             0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
             fs.as_mut_ptr(), fs.len() as u32) };
@@ -392,6 +456,35 @@ mod windows {
             |profile, parent, leaf| read_staged_config(approved, profile, parent, leaf))
     }
 
+    /// Reopen an explicitly approved absolute profile from the corresponding
+    /// fixed NTFS volume root. Names and slot identity are independent inputs
+    /// from selection/consent, not values retrieved from a journal. Hold every
+    /// component and confirm ordinary directory attributes, names and volume.
+    /// No writes or alternate paths; still no installed-game or write lease.
+    pub(in super::super) fn read_approved_profile_ancestry(
+        approved: Slot, root: super::super::volume::VolumeRoot, profile_name: &[u16],
+    ) -> io::Result<(Leaf,Vec<u8>)> {
+        use std::{ffi::OsString, os::windows::{ffi::OsStringExt,fs::OpenOptionsExt}};
+        if !slot_name::normal_path(profile_name) {return Err(slot_refused());}
+        // Root GUID was supplied independently, not inferred from a path
+        // string or drive letter. The trailing slash designates its directory.
+        let name=root.nul_terminated();
+        let root_path=OsString::from_wide(&name[..name.len()-1]);
+        // FILE_FLAG_BACKUP_SEMANTICS only permits directory handles here;
+        // it does not request or enable backup privileges.
+        let handle=File::options().access_mode(0x0010_0081).share_mode(7)
+            .custom_flags(0x0220_0000).open(root_path)?;
+        read_from_approved_ancestry(approved,root,profile_name,&handle,
+            |directory,is_root|{
+                let info=observe(directory)?;
+                if !ordinary_directory(info){return Err(refused());}
+                let own=observe_volume_name(directory,is_root)?;
+                // Exact root GUID name was checked by observe_volume_name.
+                let name=if is_root{vec![b'\\' as u16]}else{normalized_name(directory)?};
+                Ok(DirectoryObservation{id:info.id,root:own,name})
+            },open_named_child,|profile|read_relative_staged_config(approved,profile))
+    }
+
     #[cfg(test)]
     #[test]
     fn held_directories_distinguish_sibling_slots_and_refuse_files() {
@@ -441,6 +534,10 @@ mod windows {
         assert_eq!(read_staged_config(expected, &profile, &parent, &mut leaf).unwrap().1,
                    b"<fixture />");
         assert_eq!(read_relative_staged_config(expected, &profile).unwrap().1, b"<fixture />");
+        let name=normalized_name(&profile).unwrap();
+        assert_eq!(read_approved_profile_ancestry(expected,volume,&name).unwrap().1,b"<fixture />");
+        assert!(read_approved_profile_ancestry(expected,volume,&normalized_name(&sibling).unwrap()).is_err());
+
         assert!(read_relative_staged_config(expected, &sibling).is_err());
         assert!(read_relative_staged_config(Slot { parent: observe(&sibling).unwrap().id, ..expected },
                                             &profile).is_err());
@@ -633,4 +730,56 @@ fn relative_children_are_opened_only_after_correct_approved_identity() {
         |_| panic!("opened leaf in wrong parent"), read).is_err());
     assert!(read_staged_children(slot, &1, before, |_| Err(slot_refused()), parent_id,
         leaf, read).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn approved_ancestry_walk_is_exact_bounded_and_rechecks_after_read() {
+    use std::cell::Cell;
+    let utf=|s:&str|s.encode_utf16().collect::<Vec<_>>();
+    let volume_name=utf(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\");
+    let mut nul=volume_name.clone();nul.push(0);
+    let volume=super::volume::root_from_root_name(&nul,volume_name.len()).unwrap();
+    let mut alternate=nul.clone();alternate[11]=u16::from(b'1');
+    let other=super::volume::root_from_root_name(&alternate,volume_name.len()).unwrap();
+    let id=|n|Identity{volume:12,file:[n;16]};
+    let approved=Slot{profile:id(3),parent:id(4)};
+    let profile=utf(r"\Temp\Настройки 東京");
+    let read=Cell::new(false);
+    let opened=Cell::new(0);
+    let normal=|h:&u8,is_root:bool|{
+        assert_eq!(is_root,*h==1);
+        Ok(DirectoryObservation{id:id(*h),root:volume,name:match *h{1=>utf(r"\"),2=>utf(r"\Temp"),3=>profile.clone(),_=>panic!("unexpected handle")}})
+    };
+    let open=|h:&u8,part:&[u16]|{
+        opened.set(opened.get()+1);
+        assert_eq!(part,if *h==1 {utf("Temp")}else{utf("Настройки 東京")});
+        Ok(*h+1)
+    };
+    let observe_read=|h:&u8|{assert_eq!(*h,3);read.set(true);Ok(b"exact".to_vec())};
+    assert_eq!(read_from_approved_ancestry(approved,volume,&profile,&1,normal,open,observe_read).unwrap(),b"exact");
+    assert_eq!(opened.get(),2);assert!(read.get());
+    for path in [utf(r"\Temp\..\x"),utf(r"\Temp\x:stream"),utf(r"\Temp\\x"),utf(&format!("\\{}","a\\".repeat(32)+"x"))]{
+        assert!(read_from_approved_ancestry(approved,volume,&path,&1,normal,
+            |_,_|panic!("malformed path opened"),|_|->io::Result<()> {panic!("malformed path read")}).is_err());
+    }
+    for case in 0..5{
+        read.set(false);opened.set(0);
+        let inspect=|h:&u8,is_root:bool|{
+            let mut item=normal(h,is_root)?;
+            match case{
+                0 if *h==1=>item.root=other,
+                1 if *h==2=>item.id=id(1),
+                2 if *h==2=>item.name=utf(r"\Elsewhere"),
+                3 if *h==3=>item.id=id(9),
+                4 if *h==2&&read.get()=>item.name=utf(r"\Changed"),
+                _=>{}
+            }
+            Ok(item)
+        };
+        assert!(read_from_approved_ancestry(approved,volume,&profile,&1,inspect,open,observe_read).is_err());
+        assert_eq!(read.get(),case==4);
+        if case==0{assert_eq!(opened.get(),0);}
+        if case==1||case==2{assert_eq!(opened.get(),1);}
+    }
 }

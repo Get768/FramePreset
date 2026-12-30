@@ -69,3 +69,29 @@ wrong approved profiles and parents, an absent leaf with a root fallback
 (which must not be used or created), and a hard-linked leaf refusal.
 The portable sequencing test ensures the parent is not opened after a
 profile refusal, and the leaf is not opened after a parent refusal.
+
+### Reopen an independently approved profile from its volume root
+
+The staged read-only prototype can now take a separately approved fixed NTFS
+volume GUID, exact volume-relative profile name and profile/parent identities.
+The input name is not obtained from a decoded journal or by scanning drives.
+It opens the ordinary volume-root directory, then walks at most 32 bounded
+single UTF-16 components using existing-only directory-relative handles. Every
+step requires an ordinary directory (not a device or reparse point), the same
+volume, a distinct identity and an exact normalized path prefix. The final
+profile identity must equal the independent approval before the two literal
+settings children are opened. The chain stays held through the bounded read
+and every name and identity is checked again afterward. No data or settings
+are changed; no scan, fallback path, privilege, or write lease is provided.
+The root GUID parser is separate from the existing non-root parser.
+
+Native entry points use the documented
+[CreateFileW directory flags](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew),
+[GetFinalPathNameByHandleW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
+and existing-only [NtCreateFile](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile)
+with one validated name per step. A root or ancestor that cannot be observed
+or opened with the ordinary user's rights is refused. This remains a
+disposable-fixture read path, not installed-game discovery or production
+Apply/Undo. The caller must establish consent and a trusted expected path and
+identities independently; the existing native test opens only its own scratch
+profile.

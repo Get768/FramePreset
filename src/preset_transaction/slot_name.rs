@@ -11,20 +11,22 @@ const STK_CONFIG_DIR: &[u8] = b"config-0.10";
 const SEP: u16 = b'\\' as u16;
 const STK_CONFIG_XML: &[u8] = b"config.xml";
 
+pub(super) fn ordinary_component(part: &[u16]) -> bool {
+    if part.is_empty() || part.len() > 255 || part.last() == Some(&(b'.' as u16))
+        || part.starts_with(&[b' ' as u16]) || part.ends_with(&[b' ' as u16])
+    {
+        return false;
+    }
+    char::decode_utf16(part.iter().copied()).all(|value| {
+        value.is_ok_and(|c| !c.is_control() && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    })
+}
+
 pub(super) fn normal_path(path: &[u16]) -> bool {
     if path.len() > MAX_PATH_UNITS || path.first() != Some(&SEP) {
         return false;
     }
-    path[1..].split(|&u| u == SEP).all(|part| {
-        if part.is_empty() || part.len() > 255 || part.last() == Some(&(b'.' as u16))
-            || part.starts_with(&[b' ' as u16]) || part.ends_with(&[b' ' as u16])
-        {
-            return false;
-        }
-        char::decode_utf16(part.iter().copied()).all(|value| {
-            value.is_ok_and(|c| !c.is_control() && !matches!(c, '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-        })
-    })
+    path[1..].split(|&u| u == SEP).all(ordinary_component)
 }
 
 fn tail_under<'a>(parent: &[u16], child: &'a [u16]) -> Option<&'a [u16]> {
