@@ -2,7 +2,7 @@ name: Qualify installed picker for packaged Unreal layout hints
 on:
   push:
     branches: [rust-unreal-installed-picker-qa-wip]
-    paths: ['.github/workflows/test-unreal-installed-picker.yml']
+    paths: ['.github/workflows/test-unreal-installed-picker.yml', 'tools/windows/test-resealed-installed-game-picker.ps1']
 permissions:
   contents: read
 jobs:
@@ -20,8 +20,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne '900a2c3f594229bc2f78732b907615e929fa3c14') { throw 'Unexpected parent' }
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD^).Trim() -cne 'd5b051c86cb9ab9bc40ab8510f3e5e53dbfd37d4') { throw 'Unexpected parent' }
           $paths = @(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-unreal-installed-picker.yml') { throw 'Unexpected installer qualification change scope' }
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -cne '.github/workflows/test-unreal-installed-picker.yml,tools/windows/test-resealed-installed-game-picker.ps1') { throw 'Unexpected installer qualification change scope' }
           ./tools/windows/build-native-rust.ps1
           ./tools/windows/test-resealed-installed-game-picker.ps1
