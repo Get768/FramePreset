@@ -1,7 +1,7 @@
 // Included only inside leaf::windows::rename_fixture under cfg(test).
 // All paths are fixed names in our disposable, independently created fixture.
 use super::*;
-use super::super::super::{journal::{self,Record}, rename_plan::{self,Name,Snapshot,Step},Phase};
+use super::super::super::{journal::{self,Record}, rename_plan::{self,Name,Snapshot,Step}, rename_record::{self,Bound},Phase};
 use std::{fs,io::Write,os::windows::fs::OpenOptionsExt,path::{Path,PathBuf},
           time::{SystemTime,UNIX_EPOCH}};
 const OLD:&[u8]=b"<config quality='3'/>";
@@ -9,9 +9,9 @@ const NEW:&[u8]=b"<config quality='1'/>";
 const FOREIGN:&[u8]=b"<foreign unchanged='yes'/>";
 const KEY:[u8;32]=[77;32];
 #[derive(Clone,Copy)]
-enum ChildName{Config,Escrow,Stage}
+enum ChildName{Config,Escrow,Stage,ApplyJournal,RestoreJournal}
 impl ChildName{
-    fn text(self)->&'static str{match self{Self::Config=>"config.xml",Self::Escrow=>"fixture-escrow.xml",Self::Stage=>"fixture-stage.xml"}}
+    fn text(self)->&'static str{match self{Self::Config=>"config.xml",Self::Escrow=>"fixture-escrow.xml",Self::Stage=>"fixture-stage.xml",Self::ApplyJournal=>"fixture-apply-bound.fpj",Self::RestoreJournal=>"fixture-restore-bound.fpj"}}
     fn units(self)->Vec<u16>{self.text().encode_utf16().collect()}
 }
 #[repr(C)]
@@ -188,4 +188,167 @@ fn native_no_replace_fixture_moves_owned_bytes_and_refuses_collision(){
     assert_eq!(fs::read(&leaf_path).unwrap(),OLD);assert_eq!(fs::read(&stage_path).unwrap(),NEW);
     assert_eq!(fs::read(&sibling).unwrap(),FOREIGN);
     println!("FRAMEPRESET_NATIVE_NO_REPLACE_FIXTURE_PASS apply=yes undo=yes identity=exact metadata=observed owner_group_dacl=exact gap=reopened collisions=2 foreign=unchanged no_replace=yes install=no");
+}
+
+// Separate-process qualification uses only parent's disposable fixed fixture.
+// Parent supplies independent expected identities/bytes over inherited stdin;
+// the journal is never treated as authority by the worker.
+const PROCESS_GAP:i32=73;
+const PROCESS_REFUSED:i32=74;
+fn directory(p:&Path)->File{
+    fs::OpenOptions::new().access_mode(0x0010_00a0)
+        .share_mode(3).custom_flags(0x0220_0000).open(p).unwrap()
+}
+fn get_child(slot:Slot,profile:&File,parent:&File,name:ChildName)->io::Result<Option<(File,Evidence)>>{
+    match exclusive_child(parent,name){
+        Ok(mut f)=>{let e=observed(slot,profile,parent,name,&mut f)?;Ok(Some((f,e)))},
+        Err(e) if e.raw_os_error()==Some(2)=>Ok(None),
+        Err(e)=>Err(e)
+    }
+}
+fn as_name(value:&Option<(File,Evidence)>)->Name<'_>{
+    value.as_ref().map(|(_,e)|Name::Present(e.snapshot())).unwrap_or(Name::Absent)
+}
+fn phase_names(phase:Phase)->Option<(ChildName,ChildName,ChildName)>{
+    match phase{
+        Phase::PendingApply=>Some((ChildName::Escrow,ChildName::Stage,ChildName::ApplyJournal)),
+        Phase::PendingRestore=>Some((ChildName::Stage,ChildName::Escrow,ChildName::RestoreJournal)),
+        _=>None,
+    }
+}
+fn worker_body(root:&Path,action:&str,authority:&[u8])->io::Result<()>{
+    // Reject arbitrary paths and malformed authority before touching even the
+    // fixed names. The test-specific caller created this unique root.
+    if root.parent()!=Some(std::env::temp_dir().as_path())||
+       !root.file_name().and_then(|n|n.to_str()).is_some_and(|s|s.starts_with("FramePreset restart Настройки 東京 ")){
+        return Err(refused());
+    }
+    let approved=rename_record::parse(authority).map_err(|_|refused())?;
+    if approved.binding!=KEY||approved.before.bytes!=OLD||approved.proposed.bytes!=NEW{
+        return Err(refused());
+    }
+    let (escrow_name,stage_name,journal_name)=phase_names(approved.phase).ok_or_else(refused)?;
+    let parent_path=root.join("config-0.10");
+    let profile=directory(root);let parent=directory(&parent_path);
+    // Compare fresh held directories with independently approved IDs before
+    // any child open. The journal lives in the same pinned fixture directory.
+    let slot=observe_slot(&profile,&parent)?;
+    if slot!=approved.slot{return Err(refused());}
+    let journal=get_child(slot,&profile,&parent,journal_name)?.ok_or_else(refused)?;
+    rename_record::admit(&journal.1.bytes,approved).map_err(|_|refused())?;
+    // All existing child names are read under exclusive handles. Sharing or
+    // access errors are not absence. The journal handle stays held.
+    let mut leaf=get_child(slot,&profile,&parent,ChildName::Config)?;
+    let mut escrow=get_child(slot,&profile,&parent,escrow_name)?;
+    let mut stage=get_child(slot,&profile,&parent,stage_name)?;
+    let decision=rename_plan::next(approved.slot,slot,approved.phase,approved.before,approved.proposed,
+                                   as_name(&leaf),as_name(&escrow),as_name(&stage));
+    match (action,decision){
+        ("gap",Step::MoveSourceToEscrow)=>{
+            let (f,_) = leaf.as_mut().ok_or_else(refused)?;
+            let expected=match approved.phase{Phase::PendingApply=>approved.before,_=>approved.proposed};
+            rename_no_replace(f,&parent,escrow_name)?;
+            if observed(slot,&profile,&parent,escrow_name,f)?.snapshot()!=expected||!absent(&parent,ChildName::Config){
+                return Err(refused());
+            }
+            // Real process exit after first kernel rename, with no Rust
+            // destructor/second rename. The OS releases outstanding handles.
+            std::process::exit(PROCESS_GAP);
+        }
+        ("publish",Step::PublishCandidate)=>{
+            let (f,_)=stage.as_mut().ok_or_else(refused)?;
+            let expected=match approved.phase{Phase::PendingApply=>approved.proposed,_=>approved.before};
+            rename_no_replace(f,&parent,ChildName::Config)?;
+            if observed(slot,&profile,&parent,ChildName::Config,f)?.snapshot()!=expected||!absent(&parent,stage_name){
+                return Err(refused());
+            }
+            let (old,_)=escrow.as_mut().ok_or_else(refused)?;
+            let old_expected=match approved.phase{Phase::PendingApply=>approved.before,_=>approved.proposed};
+            if observed(slot,&profile,&parent,escrow_name,old)?.snapshot()!=old_expected{return Err(refused());}
+            Ok(())
+        }
+        _=>Err(refused())
+    }
+}
+#[test]
+fn bound_restart_worker(){
+    use std::io::Read;
+    let Some(action)=std::env::var_os("FP_BOUND_FIXTURE_ACTION") else{return;};
+    let root=PathBuf::from(std::env::var_os("FP_BOUND_FIXTURE_ROOT").unwrap());
+    let mut approval=Vec::new();
+    std::io::stdin().take((rename_record::LIMIT+1) as u64).read_to_end(&mut approval).unwrap();
+    if worker_body(&root,action.to_str().unwrap(),&approval).is_err(){
+        std::process::exit(PROCESS_REFUSED);
+    }
+    println!("FRAMEPRESET_BOUND_RESTART_WORKER_OK action=publish");
+}
+fn run_bound_worker(root:&Path,action:&str,approval:&[u8],code:i32){
+    use std::process::{Command,Stdio};
+    let test=concat!(module_path!(),"::bound_restart_worker").split_once("::").unwrap().1;
+    let mut c=Command::new(std::env::current_exe().unwrap())
+        .args(["--exact",test,"--nocapture"])
+        .env("FP_BOUND_FIXTURE_ACTION",action).env("FP_BOUND_FIXTURE_ROOT",root)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(approval).unwrap();
+    let output=c.wait_with_output().unwrap();
+    assert_eq!(output.status.code(),Some(code),"worker {action}: {:?} {:?}",output.stdout,output.stderr);
+    if code==0{assert!(String::from_utf8_lossy(&output.stdout).contains("FRAMEPRESET_BOUND_RESTART_WORKER_OK"));}
+}
+#[test]
+fn bound_restart_reopens_apply_and_restore_in_separate_processes(){
+    struct Scratch(PathBuf);
+    impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    let tick=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root=std::env::temp_dir().join(format!("FramePreset restart Настройки 東京 {} {tick}",std::process::id()));
+    fs::create_dir(&root).unwrap();let root=Scratch(root);
+    let p=root.0.join("config-0.10");fs::create_dir(&p).unwrap();
+    let leaf=p.join(ChildName::Config.text());let stage=p.join(ChildName::Stage.text());let escrow=p.join(ChildName::Escrow.text());
+    new_file(&leaf,OLD);new_file(&stage,NEW);
+    let sibling=root.0.join("config.xml");new_file(&sibling,FOREIGN);
+    let profile=directory(&root.0);let parent=directory(&p);
+    let slot=observe_slot(&profile,&parent).unwrap();
+    let a=get_child(slot,&profile,&parent,ChildName::Config).unwrap().unwrap().1;
+    let b=get_child(slot,&profile,&parent,ChildName::Stage).unwrap().unwrap().1;
+    drop(parent);drop(profile);
+    let approve=|phase|Bound{binding:KEY,slot,phase,before:a.snapshot(),proposed:b.snapshot()};
+    for phase in [Phase::PendingApply,Phase::PendingRestore]{
+        let record=approve(phase);
+        let raw=rename_record::encode(record).unwrap();
+        let (source_storage,candidate_storage,journal_name)=phase_names(phase).unwrap();
+        let journal_path=p.join(journal_name.text());
+        new_file(&journal_path,&raw);
+        run_bound_worker(&root.0,"gap",&raw,PROCESS_GAP);
+        assert!(!leaf.exists());
+        let source=p.join(source_storage.text());let candidate=p.join(candidate_storage.text());
+        assert_eq!(fs::read(&source).unwrap(),if phase==Phase::PendingApply{OLD}else{NEW});
+        assert_eq!(fs::read(&candidate).unwrap(),if phase==Phase::PendingApply{NEW}else{OLD});
+        // A different file with equal destination bytes is NOT the approved
+        // candidate. The child must leave this collision and the gap alone.
+        let foreign_same=if phase==Phase::PendingApply{NEW}else{OLD};
+        new_file(&leaf,foreign_same);
+        run_bound_worker(&root.0,"publish",&raw,PROCESS_REFUSED);
+        assert_eq!(fs::read(&leaf).unwrap(),foreign_same);
+        assert_eq!(fs::read(&journal_path).unwrap(),raw);
+        fs::remove_file(&leaf).unwrap(); // Parent's own deliberate collision.
+        // Structurally valid journal with a different independent binding is
+        // refused even if its CRC has been recomputed.
+        let foreign_journal=rename_record::encode(Bound{binding:[78;32],..record}).unwrap();
+        {let mut f=fs::OpenOptions::new().write(true).truncate(true).open(&journal_path).unwrap();
+         f.write_all(&foreign_journal).unwrap();f.sync_all().unwrap();}
+        run_bound_worker(&root.0,"publish",&raw,PROCESS_REFUSED);
+        assert!(!leaf.exists());assert_eq!(fs::read(&journal_path).unwrap(),foreign_journal);
+        {let mut f=fs::OpenOptions::new().write(true).truncate(true).open(&journal_path).unwrap();
+         f.write_all(&raw).unwrap();f.sync_all().unwrap();}
+        run_bound_worker(&root.0,"publish",&raw,0);
+        let profile=directory(&root.0);let parent=directory(&p);
+        assert_eq!(observe_slot(&profile,&parent).unwrap(),slot);
+        let current=get_child(slot,&profile,&parent,ChildName::Config).unwrap().unwrap();
+        let stored=get_child(slot,&profile,&parent,source_storage).unwrap().unwrap();
+        let (expected,other)=if phase==Phase::PendingApply{(b.snapshot(),a.snapshot())}else{(a.snapshot(),b.snapshot())};
+        assert_eq!(current.1.snapshot(),expected);assert_eq!(stored.1.snapshot(),other);
+        assert!(absent(&parent,candidate_storage));assert_eq!(fs::read(&journal_path).unwrap(),raw);
+    }
+    assert_eq!(fs::read(&leaf).unwrap(),OLD);assert_eq!(fs::read(&stage).unwrap(),NEW);
+    assert!(!escrow.exists());assert_eq!(fs::read(&sibling).unwrap(),FOREIGN);
+    println!("FRAMEPRESET_BOUND_RESTART_PASS process_exits=2 apply=yes undo=yes identity=exact metadata=observed equal_bytes_foreign=refused rebound_journal=refused install=no power_loss=not_tested");
 }

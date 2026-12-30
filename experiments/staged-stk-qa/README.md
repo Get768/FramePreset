@@ -131,3 +131,33 @@ identity-based restart across processes, full metadata/stream policy and
 game consumption before enabling Apply/Undo. Never remove a foreign live
 file to recover a gap; the test removes only its own deliberately created
 collision fixtures.
+
+### Bound restart qualification (test only)
+
+The `FPJ2` envelope encodes the approved slot (profile and parent file IDs),
+before/candidate file IDs, exact bytes, file attributes, link counts and
+observed owner/group/DACL descriptor, plus phase and fixture binding. The
+bounded parser checks a CRC32 for accidental corruption. A valid checksum is
+not authentication: recovery must compare the entire decoded record to an
+independent expected approval, not trust identities or paths supplied by the
+journal. Equal bytes at a different file identity are not the original file.
+
+On Windows the restart fixture creates its own isolated Unicode directory,
+pins the exact local NTFS directory handles and uses existing-only,
+no-share literal opens. It passes the independent expected record through
+the child's inherited standard input. A separate worker compares the actual
+slot and durable journal with that authority, moves the source to the
+independently observed absent escrow name, and exits before publication.
+A new process reopens the gap, refuses both a different equal-byte live
+file and a valid re-encoded journal with a different binding, then resumes
+the no-replace publication only after the parent restores the disposable
+fixture. The same procedure covers explicit Undo. There is no production
+game path or writer, no installer or ordinary-account qualification, and
+no recovery from power loss, SACL or alternate-data-stream claim. The
+test-parent authority channel is a fixture seam, not a production
+authentication or storage design.
+
+The fixture uses the documented
+[FileRenameInformation](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+and [NtCreateFile](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwcreatefile)
+interfaces, with no alternate replacement or access-elevation path.

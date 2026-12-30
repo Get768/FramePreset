@@ -15,6 +15,9 @@ mod volume;
 #[cfg(test)]
 #[path = "preset_transaction/rename_plan.rs"]
 mod rename_plan;
+#[cfg(test)]
+#[path = "preset_transaction/rename_record.rs"]
+mod rename_record;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
 
