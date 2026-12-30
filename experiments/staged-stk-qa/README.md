@@ -31,3 +31,22 @@ Unicode test profile and uses real Windows handles to read the versioned
 configuration, checks the exact in-memory proposal, refuses a root fallback,
 and preserves an intervening fixture edit. It does not open a real game,
 install the application, validate live FPS, or perform a settings transaction.
+
+The staged settings reader also requires the same fixed local NTFS volume
+for all three held handles (profile, versioned directory, leaf). It uses
+the [volume GUID form of GetFinalPathNameByHandleW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
+and [GetVolumeInformationByHandleW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew)
+for each held handle, then checks [GetDriveTypeW](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getdrivetypew)
+on the bounded GUID root with its trailing separator. No drive-letter,
+UNC or caller-supplied path fallback is used. All three roots must match
+before the bounded read and again afterwards. This remains a read-only
+check: a normalized final name does not prove that the original path was
+opened without traversing a junction, symlink or other reparse point.
+The caller must still independently establish that chain and the game identity.
+
+The native unit test `held_directories_distinguish_sibling_slots_and_refuse_files`
+requires a fixed local NTFS temporary directory. It now also asserts the
+held profile, parent and leaf volume roots agree. Portable tests exercise
+missing and malformed GUID results, non-fixed and non-NTFS facts, and
+pre-read/post-read disagreement. The native test is not a real-game or
+standard-account qualification.

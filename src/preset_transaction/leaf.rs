@@ -130,6 +130,10 @@ mod windows {
                                      units: u32, flags: u32) -> u32;
         fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32,
                                        output: *mut c_void, size: u32) -> i32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+        fn GetVolumeInformationByHandleW(handle: *mut c_void, volume_name: *mut u16,
+            volume_name_units: u32, serial: *mut u32, max_component: *mut u32,
+            flags: *mut u32, fs_name: *mut u16, fs_name_units: u32) -> i32;
     }
 
     fn refused() -> io::Error {
@@ -217,20 +221,46 @@ mod windows {
         bounded_name(&buf, reported as usize).map(|name| name.to_vec()).ok_or_else(refused)
     }
 
+    // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew
+    // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationbyhandlew
+    // https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getdrivetypew
+    fn observe_volume(file: &File) -> io::Result<super::super::volume::VolumeRoot> {
+        use super::super::volume;
+        // A GUID path refers to the volume of this held handle, not a mutable
+        // drive-letter alias. Remote paths without a GUID fail closed.
+        let mut name = [u16::MAX; volume::VOLUME_PATH_UNITS + 1];
+        let mut fs = [u16::MAX; 32];
+        let handle = file.as_raw_handle();
+        let count = unsafe { GetFinalPathNameByHandleW(handle, name.as_mut_ptr(),
+            name.len() as u32, 1) }; // FILE_NAME_NORMALIZED | VOLUME_NAME_GUID
+        if count == 0 { return Err(io::Error::last_os_error()); }
+        let root = volume::root_from_handle_name(&name, count as usize).ok_or_else(refused)?;
+        let ok = unsafe { GetVolumeInformationByHandleW(handle, std::ptr::null_mut(),
+            0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
+            fs.as_mut_ptr(), fs.len() as u32) };
+        if ok == 0 { return Err(io::Error::last_os_error()); }
+        let path = root.nul_terminated();
+        let drive = unsafe { GetDriveTypeW(path.as_ptr()) };
+        volume::admitted(root, drive, &fs).ok_or_else(refused)
+    }
+
     /// Check the exact staged profile names before and after the read.
-    /// Callers must still prove an ordinary chain on a fixed local NTFS volume;
+    /// Before and after reading, require all held handles on the same fixed
+    /// local NTFS GUID volume. Callers must still prove an ordinary chain:
     /// normalized names alone can hide a reparse traversal. No write permission
     /// or installed-game identity follows from a successful read.
     pub(in super::super) fn read_staged_config(
         approved: Slot, profile: &File, parent: &File, file: &mut File,
     ) -> io::Result<(Leaf, Vec<u8>)> {
-        read_exact_staged(approved, file, |file| Ok(NamedObservation {
-            slot: observe_slot(profile, parent)?,
-            leaf: observe(file)?,
-            profile: normalized_name(profile)?,
-            parent: normalized_name(parent)?,
-            name: normalized_name(file)?,
-        }), |file| read_with_approved_dirs(approved, profile, parent, file))
+        super::super::volume::read_on_same_volume(file,
+            |file| Ok([observe_volume(profile)?, observe_volume(parent)?, observe_volume(file)?]),
+            |file| read_exact_staged(approved, file, |file| Ok(NamedObservation {
+                slot: observe_slot(profile, parent)?,
+                leaf: observe(file)?,
+                profile: normalized_name(profile)?,
+                parent: normalized_name(parent)?,
+                name: normalized_name(file)?,
+            }), |file| read_with_approved_dirs(approved, profile, parent, file)))
     }
 
     #[cfg(test)]
@@ -268,6 +298,9 @@ mod windows {
         assert_eq!(expected, observe_slot(&profile, &open(&one)).unwrap());
         assert_ne!(expected, observe_slot(&profile, &sibling).unwrap());
         let mut leaf = open(&file);
+        let volume = observe_volume(&profile).unwrap();
+        assert_eq!(volume, observe_volume(&parent).unwrap());
+        assert_eq!(volume, observe_volume(&leaf).unwrap());
         let (_, data) = read_with_approved_dirs(expected, &profile, &parent, &mut leaf).unwrap();
         assert_eq!(data, b"<fixture />");
         leaf.seek(std::io::SeekFrom::Start(3)).unwrap();

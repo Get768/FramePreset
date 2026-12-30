@@ -10,6 +10,8 @@ mod target;
 mod leaf;
 #[path = "preset_transaction/slot_name.rs"]
 mod slot_name;
+#[path = "preset_transaction/volume.rs"]
+mod volume;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
 
