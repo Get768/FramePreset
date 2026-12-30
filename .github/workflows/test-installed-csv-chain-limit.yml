@@ -1,0 +1,25 @@
+name: Qualify installed swap-chain admission
+on:
+  push:
+    branches: [rust-csv-chain-installed-qa-wip]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-csv-chain-installed-qa-wip'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate installed recording state and removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -cne '05530559e3a6e239b1838535372b76bdad26e3e1') { throw 'Unexpected parent' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join ',') -cne '.github/workflows/test-installed-csv-chain-limit.yml,src/native/csv_ui.rs,tools/windows/build-native-rust.ps1,tools/windows/test-installed-csv-chain-limit.ps1') { throw 'Unexpected change scope' }
+          ./tools/windows/build-native-rust.ps1
+          ./tools/windows/test-installed-csv-chain-limit.ps1

@@ -90,6 +90,21 @@ pub unsafe fn layout(w:HWND){
 pub fn visible()->bool {with(visible_with_state).unwrap_or(false)}
 pub(super) fn visible_with_state(s:&mut super::State)->bool{s.csv.visible}
 
+fn error_for_paint(e:&LoadError)->LoadError {
+    match e {
+            LoadError::Location=>LoadError::Location,
+            LoadError::Unreadable=>LoadError::Unreadable,
+            LoadError::TooLarge=>LoadError::TooLarge,
+            LoadError::Parser(Error::MultiplePids)=>LoadError::Parser(Error::MultiplePids),
+            LoadError::Parser(Error::LimitChains)=>LoadError::Parser(Error::LimitChains),
+            LoadError::Parser(Error::InvalidPid)=>LoadError::Parser(Error::InvalidPid),
+            LoadError::Parser(Error::InvalidHeader)=>LoadError::Parser(Error::InvalidHeader),
+            LoadError::Parser(Error::NoValidIntervals)=>LoadError::Parser(Error::NoValidIntervals),
+            LoadError::Parser(Error::LimitBytes)=>LoadError::TooLarge,
+            LoadError::Parser(_)=>LoadError::Parser(Error::InvalidRecord),
+    }
+}
+
 fn error_text(kind:&LoadError)->&'static str {
     match kind {
         LoadError::Location=>tr("Choose a local .csv file, not a shortcut or redirected location.",
@@ -282,18 +297,7 @@ pub unsafe fn paint(w:HWND,dc:HDC){
     }
     text(dc,Rect::new(x,y+135,159,27),d,tr("CSV process ID (optional)","PID в CSV (необязательно)"),12,false,p::MUTED,false);
     let data=with(|s|s.csv.result.as_ref().map(|r| match r {
-        Ok(sample)=>Ok(sample.clone()),Err(e)=>Err(match e {
-            LoadError::Location=>LoadError::Location,
-            LoadError::Unreadable=>LoadError::Unreadable,
-            LoadError::TooLarge=>LoadError::TooLarge,
-            LoadError::Parser(Error::MultiplePids)=>LoadError::Parser(Error::MultiplePids),
-            LoadError::Parser(Error::LimitChains)=>LoadError::Parser(Error::LimitChains),
-            LoadError::Parser(Error::InvalidPid)=>LoadError::Parser(Error::InvalidPid),
-            LoadError::Parser(Error::InvalidHeader)=>LoadError::Parser(Error::InvalidHeader),
-            LoadError::Parser(Error::NoValidIntervals)=>LoadError::Parser(Error::NoValidIntervals),
-            LoadError::Parser(Error::LimitBytes)=>LoadError::TooLarge,
-            LoadError::Parser(_)=>LoadError::Parser(Error::InvalidRecord),
-        })
+        Ok(sample)=>Ok(sample.clone()),Err(e)=>Err(error_for_paint(e)),
     })).flatten();
     let content=Rect::new(x,y+176,width,92);
     card(dc,content,d,p::PANEL,12);
@@ -336,5 +340,25 @@ pub unsafe fn paint(w:HWND,dc:HDC){
                 text(dc,Rect::new(chart.right()-68,chart.y,65,21),d,&format!("{ceiling:.1} ms"),10,false,p::MUTED,true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod chain_limit_copy_tests {
+    use super::*;
+    #[test]
+    fn chain_limit_is_preserved_in_native_paint_and_localized() {
+        let err=error_for_paint(&LoadError::Parser(Error::LimitChains));
+        assert!(matches!(&err,LoadError::Parser(Error::LimitChains)));
+        const MESSAGE:&str="More than 32 swap chains in the selected process. Record a shorter interval.";
+        for locale in 0..crate::i18n::SHIPPED {
+            super::super::STATE.with(|cell| {
+                *cell.borrow_mut()=Some(super::super::State::new(false,true,locale,None,None));
+            });
+            assert_eq!(error_text(&err),crate::i18n::recording(locale,MESSAGE).unwrap());
+            super::super::STATE.with(|cell| {cell.borrow_mut().take();});
+        }
+        assert!(matches!(error_for_paint(&LoadError::Parser(Error::InvalidRecord)),
+                         LoadError::Parser(Error::InvalidRecord)));
     }
 }
