@@ -1,0 +1,44 @@
+name: Key Loop public Unity discovery qualification
+on:
+  push:
+    branches: [rust-key-loop-qa-wip]
+    paths: ['.github/workflows/test-key-loop.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-key-loop-qa-wip'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify native read-only Unity detection on public itch build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          if ((git rev-parse HEAD^).Trim() -cne 'e1a8b73e7f93de215373063fc9c4aa51d6f7aab1' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              ((@(git diff --name-only HEAD^ HEAD)) -join ',') -cne '.github/workflows/test-key-loop.yml,tools/windows/qualify-key-loop.py') { throw 'Unexpected source or runner' }
+          $root=Join-Path $env:RUNNER_TEMP 'fp-key-loop'
+          try {
+            python tools/windows/qualify-key-loop.py
+            $rustup=(Get-Command rustup.exe -CommandType Application).Source
+            $env:CARGO_HOME=Join-Path $env:RUNNER_TEMP 'fp-key-cargo'
+            $env:RUSTUP_HOME=Join-Path $env:RUNNER_TEMP 'fp-key-rustup'
+            $env:CARGO_PKG_VERSION='0.1.7'
+            $pin='1.85.1-x86_64-pc-windows-msvc'
+            & $rustup toolchain install $pin --profile minimal --no-self-update
+            $bin=Join-Path $env:RUNNER_TEMP 'fp-key-loop-check.exe'
+            & $rustup run $pin rustc --edition 2021 -D clashing_extern_declarations src/main.rs -o $bin
+            $game=Join-Path $root 'Key Loop/Key Loop.exe'
+            $before=(Get-FileHash -LiteralPath $game).Hash
+            $result=(& $bin --standalone-unity-check $game) -join "`n"
+            if ($result -cne 'Unity standalone x64: monitoring only' -or (Get-FileHash -LiteralPath $game).Hash -cne $before) { throw 'Read-only detection mismatch' }
+            Write-Output 'FRAMEPRESET_ITCH_UNITY_DETECTION_PASS game=KeyLoop detection=unity_x64 mode=monitor_only exe_unchanged=yes apply=not_supported fps=not_tested'
+          } finally {
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          }
