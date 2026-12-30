@@ -109,8 +109,9 @@ is held at its approved name. A completed operation does not reassert itself.
 
 The Windows test uses the documented
 [existing-only NtCreateFile](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile)
-and [SetFileInformationByHandle/FileRenameInfo](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_rename_info)
-with one literal child name, a pinned ordinary parent handle, exclusive
+and the documented user-mode [NtSetInformationFile/FileRenameInformation](https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntsetinformationfile)
+with [FILE_RENAME_INFORMATION](https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information),
+one literal child name, a pinned ordinary parent handle, exclusive
 source handles and ReplaceIfExists false. It creates and flushes its own
 fixture files, records the pending direction in a new journal, and checks
 the actual identities and bytes before and after each rename. It reopens

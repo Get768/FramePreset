@@ -22,9 +22,10 @@ struct RenameInfo {
 const _: [();8]=[();offset_of!(RenameInfo,root)];
 #[cfg(target_pointer_width="64")]
 const _: [();20]=[();offset_of!(RenameInfo,name)];
-#[link(name="kernel32")]
+#[link(name="ntdll")]
 extern "system"{
-    fn SetFileInformationByHandle(file:*mut c_void,class:u32,info:*const c_void,size:u32)->i32;
+    fn NtSetInformationFile(file:*mut c_void,status:*mut IoStatusBlock,info:*mut c_void,
+                            size:u32,class:u32)->i32;
 }
 #[link(name="advapi32")]
 extern "system"{
@@ -60,11 +61,16 @@ fn rename_no_replace(file:&File,parent:&File,target:ChildName)->io::Result<()>{
     if units.len()>64||!slot_name::ordinary_component(&units){return Err(refused());}
     let mut info=RenameInfo{replace:0,root:parent.as_raw_handle(),name_bytes:(units.len()*2) as u32,name:[0;64]};
     info.name[..units.len()].copy_from_slice(&units);
-    // FileRenameInfo with ReplaceIfExists=FALSE and one relative child.
-    // No replacement flags, absolute target path or fallback.
-    if unsafe{SetFileInformationByHandle(file.as_raw_handle(),3,(&info as *const RenameInfo).cast(),
-                                        size_of::<RenameInfo>() as u32)}==0 {
-        return Err(io::Error::last_os_error());
+    // FileRenameInformation (10), legacy ReplaceIfExists=FALSE and one
+    // relative child. The documented native user-mode API admits root
+    // directory handles without Win32 wrapper path conversion. No alternate
+    // flags, retries with absolute names, or access/privilege changes.
+    let mut status=IoStatusBlock{status_or_pointer:0,information:0};
+    let native=unsafe{NtSetInformationFile(file.as_raw_handle(),&mut status,
+        (&mut info as *mut RenameInfo).cast(),size_of::<RenameInfo>() as u32,10)};
+    if native!=0{
+        eprintln!("FRAMEPRESET_FIXTURE_RENAME_REFUSED ntstatus=0x{:08x} target={}",native as u32,target.text());
+        return Err(io::Error::from_raw_os_error(unsafe{RtlNtStatusToDosError(native)} as i32));
     }
     Ok(())
 }
@@ -139,7 +145,7 @@ fn native_no_replace_fixture_moves_owned_bytes_and_refuses_collision(){
     // Interpose an independently created foreign destination after the
     // absent observation. The kernel no-replace operation must refuse.
     new_file(&escrow_path,FOREIGN);
-    assert!(rename_no_replace(&original,&parent,ChildName::Escrow).is_err());
+    assert!(matches!(rename_no_replace(&original,&parent,ChildName::Escrow),Err(e) if matches!(e.raw_os_error(),Some(80|183))));
     assert_eq!(fs::read(&escrow_path).unwrap(),FOREIGN);
     assert_eq!(observed(slot,&profile,&parent,ChildName::Config,&mut original).unwrap().snapshot(),a);
     fs::remove_file(&escrow_path).unwrap(); // We own this deliberately interposed fixture.
@@ -158,7 +164,7 @@ fn native_no_replace_fixture_moves_owned_bytes_and_refuses_collision(){
     assert!(absent(&parent,ChildName::Config));
     assert_eq!(rename_plan::next(slot,slot,Phase::PendingApply,a,b,Name::Absent,Name::Present(a),Name::Present(b)),Step::PublishCandidate);
     new_file(&leaf_path,FOREIGN);
-    assert!(rename_no_replace(&candidate,&parent,ChildName::Config).is_err());
+    assert!(matches!(rename_no_replace(&candidate,&parent,ChildName::Config),Err(e) if matches!(e.raw_os_error(),Some(80|183))));
     assert_eq!(fs::read(&leaf_path).unwrap(),FOREIGN);
     assert_eq!(observed(slot,&profile,&parent,ChildName::Escrow,&mut original).unwrap().snapshot(),a);
     assert_eq!(observed(slot,&profile,&parent,ChildName::Stage,&mut candidate).unwrap().snapshot(),b);
