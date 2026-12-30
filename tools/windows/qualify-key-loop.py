@@ -1,7 +1,7 @@
 import hashlib, http.cookiejar, json, os, re, html, urllib.parse, urllib.request, zipfile, io
 from pathlib import Path, PurePosixPath
 assert os.environ.get("GITHUB_REPOSITORY")=="Get768/FramePreset"
-assert os.environ.get("GITHUB_REF")=="refs/heads/rust-key-loop-qa-wip"
+assert os.environ.get("GITHUB_REF")=="refs/heads/rust-key-loop-launch-qa-wip"
 assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 u="https://sengimah.itch.io/key-loop"
 jar=http.cookiejar.CookieJar()
