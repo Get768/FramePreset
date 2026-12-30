@@ -1,0 +1,83 @@
+name: Qualify bound staged journal recovery across processes
+on:
+  push:
+    branches: [rust-staged-bound-restart-qa-wip]
+    paths: ['.github/workflows/test-staged-bound-restart.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-staged-bound-restart-qa-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify independently bound journal and actual native restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD^).Trim() -cne 'e1a8b73e7f93de215373063fc9c4aa51d6f7aab1' -or
+              ((@(git diff --name-only HEAD^ HEAD)) -join ',') -cne '.github/workflows/test-staged-bound-restart.yml') {
+            throw 'Unexpected qualification source'
+          }
+          if ($env:GITHUB_ACTIONS -cne 'true' -or
+              $env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
+              $env:GITHUB_REF -cne 'refs/heads/rust-staged-bound-restart-qa-wip' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP) {
+            throw 'Unexpected qualification lane'
+          }
+          $runner = Get-Item -LiteralPath $env:RUNNER_TEMP
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($runner.FullName))
+          if (-not $runner.PSIsContainer -or $drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -cne 'NTFS') {
+            throw 'Native fixture requires a local NTFS workspace'
+          }
+          $work = Join-Path $runner.FullName ('fp-leaf-' + [Guid]::NewGuid().ToString('N'))
+          $null = New-Item -Path $work -ItemType Directory
+          try {
+            $rustup = (Get-Command rustup.exe -CommandType Application).Source
+            $pin = '1.85.1-x86_64-pc-windows-msvc'
+            $env:CARGO_HOME = Join-Path $work 'cargo'
+            $env:RUSTUP_HOME = Join-Path $work 'rustup'
+            $env:RUSTUP_DIST_SERVER = 'https://static.rust-lang.org'
+            $env:RUSTUP_UPDATE_ROOT = 'https://static.rust-lang.org/rustup'
+            $env:CARGO_PKG_VERSION = '0.1.7'
+            $env:TEMP = $work
+            $env:TMP = $work
+            & $rustup toolchain install $pin --profile minimal --no-self-update
+            $version = (& $rustup run $pin rustc --version --verbose) -join "`n"
+            if ($version -cnotmatch '(?m)^release: 1\.85\.1$' -or
+                $version -cnotmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw 'Unexpected compiler' }
+            $exe = Join-Path $work 'framepreset-leaf-test.exe'
+            & $rustup run $pin rustc --edition 2021 --test -D clashing_extern_declarations src/main.rs -o $exe
+            $listed = (& $exe --list) -join [Environment]::NewLine
+            function Invoke-ExactTest([string]$name,[string]$marker='') {
+              if ($listed -cnotmatch ('(?m)^' + [regex]::Escape($name) + ': test\r?$')) { throw ('Missing test: ' + $name) }
+              $PSNativeCommandUseErrorActionPreference = $false
+              $result = (& $exe --exact $name --nocapture --test-threads=1 2>&1) -join [Environment]::NewLine
+              $rc = $LASTEXITCODE
+              Write-Output $result
+              if ($rc -ne 0 -or $result -cnotmatch '(?m)^test result: ok\. 1 passed; 0 failed;' -or
+                  ($marker -and -not $result.Contains($marker))) {
+                throw ("Expected exact test did not pass: " + $name + " exit=" + $rc)
+              }
+            }
+            $env:RUST_BACKTRACE = '1'
+            Invoke-ExactTest 'preset_planner::transaction::rename_record::tests::exact_slot_ids_security_and_phase_roundtrip'
+            Invoke-ExactTest 'preset_planner::transaction::rename_record::tests::valid_reencoded_foreign_journal_cannot_authorize_itself'
+            Invoke-ExactTest 'preset_planner::transaction::rename_record::tests::damaged_truncated_and_oversized_records_refuse'
+            Invoke-ExactTest 'preset_planner::transaction::leaf::windows::rename_fixture::bound_restart_reopens_apply_and_restore_in_separate_processes' 'FRAMEPRESET_BOUND_RESTART_PASS process_exits=2 apply=yes undo=yes identity=exact metadata=observed equal_bytes_foreign=refused rebound_journal=refused install=no power_loss=not_tested'
+            if (@(Get-ChildItem -LiteralPath $work -Directory -Filter 'FramePreset restart *').Count -ne 0) {
+              throw 'Native restart fixture left a scratch directory'
+            }
+          } finally {
+            $env:TEMP = $runner.FullName
+            $env:TMP = $runner.FullName
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }
+
