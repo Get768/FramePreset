@@ -384,7 +384,7 @@ pub unsafe fn start(w:HWND,root:Option<PathBuf>,smoke:bool){
         }).is_err() {
         KillTimer(w,TIMER);
         if smoke {fail(w);}else{
-            with(|s|{s.steam.rows=None;s.steam.problem=Some(ScanProblem::Failed);});
+            with(|s|{s.steam.rows=None;s.steam.standalone=None;s.steam.problem=Some(ScanProblem::Failed);});
             if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){let _=populate(list);}
             super::layout_control(w);InvalidateRect(w,null(),0);
         }
@@ -458,7 +458,7 @@ unsafe fn populate(h:HWND)->bool{
     }) && SendMessageW(h,0x018B,0,0)==count;
     if !published{
         SendMessageW(h,0x0184,0,0);
-        with(|s|{s.steam.rows=None;s.steam.problem=Some(ScanProblem::Failed);});
+        with(|s|{s.steam.rows=None;s.steam.standalone=None;s.steam.problem=Some(ScanProblem::Failed);});
     }
     SendMessageW(h,0x000B,1,0);InvalidateRect(h,null(),1);
     published
