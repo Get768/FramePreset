@@ -25,6 +25,20 @@ fn main() -> ExitCode {
         if language.is_none() { eprintln!("Unsupported locale. Choose a language from the app."); return ExitCode::from(2); }
         args.drain(position..=position+1);
     }
+    if args.len() == 2 && args[0] == "--scan-game-folder" {
+        use steam_discovery::standalone_catalog::scan;
+        return match scan(std::path::Path::new(&args[1])) {
+            Ok(rows) => {
+                for row in &rows { println!("{:?}\t{:?}", row.hint, row.executable); }
+                println!("Standalone monitoring candidates: {} (no settings changed)", rows.len());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Folder scan refused: {error:?}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if args.len() == 2 && args[0] == "--standalone-unity-check" {
         return if steam_discovery::standalone_unity_monitor_hint(std::path::Path::new(&args[1])) {
             println!("Unity standalone x64: monitoring only");

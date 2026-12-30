@@ -1481,3 +1481,6 @@ pub(crate) fn read_preview_file(path: &Path, cap: usize) -> Result<Vec<u8>, Prev
     { return Err(Unavailable); }
     Ok(raw)
 }
+
+#[path = "standalone_catalog.rs"]
+pub mod standalone_catalog;

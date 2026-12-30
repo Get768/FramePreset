@@ -1,0 +1,39 @@
+name: Standalone catalog native qualification
+on:
+  push:
+    branches: [rust-standalone-catalog-wip]
+    paths: ['.github/workflows/test-standalone-catalog.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-standalone-catalog-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run native bounded catalog tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          if ((git rev-parse HEAD^).Trim() -cne 'e1a8b73e7f93de215373063fc9c4aa51d6f7aab1' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') { throw 'Unexpected qualification source' }
+          $dir=Join-Path $env:RUNNER_TEMP ('fp-catalog-'+[Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          try {
+            $rustup=(Get-Command rustup.exe -CommandType Application).Source
+            $env:CARGO_HOME=Join-Path $dir 'cargo'
+            $env:RUSTUP_HOME=Join-Path $dir 'rustup'
+            $env:CARGO_PKG_VERSION='0.1.7'
+            $pin='1.85.1-x86_64-pc-windows-msvc'
+            & $rustup toolchain install $pin --profile minimal --no-self-update
+            $bin=Join-Path $dir 'tests.exe'
+            & $rustup run $pin rustc --edition 2021 --test -D clashing_extern_declarations src/main.rs -o $bin
+            $out=(& $bin steam_discovery::standalone_catalog::tests --nocapture) -join "`n"
+            Write-Output $out
+            if ($out -notmatch 'test result: ok\. 2 passed; 0 failed;') { throw 'Expected both native catalog tests' }
+          } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
