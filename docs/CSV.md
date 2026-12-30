@@ -10,7 +10,11 @@ column header. Malformed UTF-8 or UTF-16 is rejected, including in unused
 columns; re-export the recording as UTF-8 rather than editing individual rows.
 The per-line limit counts characters, not the ending CR or LF. Rows with a
 zero swap-chain address are counted as rejected, not grouped into a measured
-stream.
+stream. The selected process may contain up to 32 distinct valid swap-chain
+addresses. If a 33rd is encountered, import is refused and no partial summary
+is available: an omitted chain may otherwise be the dominant stream. Record a
+shorter interval and import again. A new analyzer is required after this limit
+is reached; clearing the statistics alone cannot recover omitted streams.
 
 For a side-by-side comparison of two single-stream recordings, use [Compare recordings](COMPARE.md).
 

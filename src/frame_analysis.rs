@@ -20,7 +20,7 @@ const MAX_FRAME_MS: f64 = 86_400_000.0;
 
 #[derive(Debug)]
 pub enum Error {
-    Io(io::Error), InvalidPid, InvalidReceiptTime, LimitBytes, LimitRows, LimitLine,
+    Io(io::Error), InvalidPid, InvalidReceiptTime, LimitBytes, LimitRows, LimitLine, LimitChains,
     InvalidRecord, InvalidHeader, MultiplePids, NoValidIntervals,
 }
 
@@ -35,6 +35,7 @@ impl fmt::Display for Error {
             Self::LimitBytes => "CSV exceeds the 64 MiB limit.",
             Self::LimitRows => "The CSV exceeds the 600,000-line limit.",
             Self::LimitLine => "The CSV line exceeds the length limit.",
+            Self::LimitChains => "More than 32 swap chains in the selected process. Record a shorter interval.",
             Self::InvalidRecord => "Invalid PresentMon CSV record.",
             Self::InvalidHeader => "Expected PresentMon v1 ProcessID, SwapChainAddress, TimeInSeconds and msBetweenPresents columns.",
             Self::MultiplePids => "The CSV contains multiple PIDs. Enter the PID of the game you want to analyze.",
@@ -55,11 +56,11 @@ impl From<io::Error> for Error {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Status { Waiting, Stale, Live, Offline }
+pub enum Status { Waiting, Stale, Live, Offline, Incomplete }
 
 impl Status {
     pub fn as_str(self) -> &'static str {
-        match self { Self::Waiting => "waiting", Self::Stale => "stale", Self::Live => "live", Self::Offline => "offline" }
+        match self { Self::Waiting => "waiting", Self::Stale => "stale", Self::Live => "live", Self::Offline => "offline", Self::Incomplete => "incomplete" }
     }
 }
 
@@ -113,12 +114,13 @@ pub struct FrameAnalyzer {
     streams: Vec<(u64, Stream)>, // Insertion order preserves the baseline's tie break.
     skipped: usize,
     receipt_time: Option<f64>,
+    chain_limit_reached: bool,
 }
 
 impl FrameAnalyzer {
     pub fn new(pid: Option<u32>) -> Result<Self, Error> {
         if pid == Some(0) { return Err(Error::InvalidPid); }
-        Ok(Self { pid, autopid: pid.is_none(), header: None, streams: Vec::new(), skipped: 0, receipt_time: None })
+        Ok(Self { pid, autopid: pid.is_none(), header: None, streams: Vec::new(), skipped: 0, receipt_time: None, chain_limit_reached: false })
     }
 
     fn skip(&mut self) -> Result<(), Error> {
@@ -128,6 +130,7 @@ impl FrameAnalyzer {
 
     /// Ingest one complete physical CSV line. Embedded newlines and NUL are rejected.
     pub fn ingest_line(&mut self, line: &str, receipt_time_seconds: f64) -> Result<(), Error> {
+        if self.chain_limit_reached { return Err(Error::LimitChains); }
         if !receipt_time_seconds.is_finite() || receipt_time_seconds < 0.0
             || self.receipt_time.is_some_and(|last| receipt_time_seconds < last) {
             return Err(Error::InvalidReceiptTime);
@@ -153,7 +156,13 @@ impl FrameAnalyzer {
         if self.pid.is_none() { self.pid = Some(pid); }
         let i = match self.streams.iter().position(|(id, _)| *id == chain) {
             Some(found) => found,
-            None if self.streams.len() == MAX_CHAINS => return self.skip(),
+            None if self.streams.len() == MAX_CHAINS => {
+                // A later stream may be the dominant one. Never report a
+                // winner from an incomplete set, even if a live caller keeps
+                // reading after the error. A new capture needs a new analyzer.
+                self.chain_limit_reached = true;
+                return Err(Error::LimitChains);
+            },
             None => { self.streams.push((chain, Stream::new())); self.streams.len() - 1 },
         };
         let stream = &mut self.streams[i].1;
@@ -179,6 +188,9 @@ impl FrameAnalyzer {
     /// Live snapshots hide all numbers if no eligible stream is fresh. A clock
     /// moving backwards is never interpreted to mean a sample is fresh.
     pub fn snapshot(&self, now_seconds: f64, offline: bool) -> Snapshot {
+        if self.chain_limit_reached {
+            return Snapshot::blank(Status::Incomplete, self.pid, self.skipped);
+        }
         let mut have_data = false;
         let mut best: Option<&(u64, Stream)> = None;
         for candidate in &self.streams {
@@ -522,13 +534,57 @@ mod tests {
     #[test]
     fn first_inserted_wins_equal_count_timestamp_and_ring_is_bounded() {
         let mut f=FrameAnalyzer::new(None).unwrap(); f.ingest_line(HEADER,0.).unwrap();
-        for i in 0..MAX_CHAINS+2 {
+        for i in 0..MAX_CHAINS {
             f.ingest_line(&row(42,&format!("0x{:x}",90-i),1,10),0.).unwrap();
         }
         let s=f.snapshot(0.,false);
-        assert_eq!((s.swapchain.as_deref(),s.skipped_rows),(Some("0x5a"),2));
+        assert_eq!((s.swapchain.as_deref(),s.skipped_rows),(Some("0x5a"),0));
         for i in 2..(MAX_SAMPLES+100) { f.ingest_line(&row(42,"0x5a",i,10),0.).unwrap(); }
         assert_eq!(f.snapshot(0.,false).samples,MAX_SAMPLES);
+    }
+
+    #[test]
+    fn excessive_swap_chains_never_publish_a_partial_winner() {
+        let mut text=HEADER.to_owned();
+        for address in 1..=MAX_CHAINS {
+            text.push_str(&row(42,&format!("0x{address:x}"),1,16));
+        }
+        let boundary=analyze_csv(text.as_bytes(),None).unwrap();
+        assert_eq!((boundary.swapchain.as_deref(),boundary.samples),(Some("0x1"),1));
+        // Alternate spelling of the same chain, zero addresses and other
+        // process rows must not consume the selected PID's remaining slots.
+        let mut filtered=text.clone();
+        filtered.push_str(&row(42,"0X0001",2,16));
+        filtered.push_str(&row(42,"0x0",3,16));
+        for address in 1..=MAX_CHAINS+4 {
+            filtered.push_str(&row(43,&format!("0x{address:x}"),1,10));
+        }
+        let selected=analyze_csv(filtered.as_bytes(),Some(42)).unwrap();
+        assert_eq!((selected.samples,selected.skipped_rows),(2,1));
+        // The extra stream would win if the early 32 had not exhausted the cap.
+        for stamp in 2..12 { text.push_str(&row(42,"0x21",stamp,100)); }
+        for pid in [None,Some(42)] {
+            assert!(matches!(analyze_csv(text.as_bytes(),pid),Err(Error::LimitChains)));
+        }
+        let mut live=FrameAnalyzer::new(Some(42)).unwrap();
+        live.ingest_line(HEADER,0.).unwrap();
+        for address in 1..=MAX_CHAINS {
+            live.ingest_line(&row(42,&format!("0x{address:x}"),1,16),1.).unwrap();
+        }
+        assert_eq!(live.snapshot(1.,false).status,Status::Live);
+        assert!(matches!(live.ingest_line(&row(42,"0x21",2,100),2.),Err(Error::LimitChains)));
+        for offline in [false,true] {
+            let blank=live.snapshot(2.,offline);
+            assert_eq!(blank.status,Status::Incomplete);
+            assert_eq!(blank.samples,0);
+            assert!(blank.fps.is_none()&&blank.avg_fps.is_none()&&blank.history_ms.is_empty());
+            assert!(crate::csv_model::summary(&blank).is_none());
+        }
+        live.reset(); // Clearing history cannot reconstruct the omitted identity.
+        assert_eq!(live.snapshot(3.,false).status,Status::Incomplete);
+        assert!(matches!(live.ingest_line(&row(42,"0x1",4,10),3.),Err(Error::LimitChains)));
+        let fresh=analyze_csv(format!("{HEADER}{}",row(42,"0x21",1,100)).as_bytes(),Some(42)).unwrap();
+        assert_eq!(fresh.fps,Some(10.));
     }
 
     #[test]
