@@ -35,17 +35,24 @@ fn exact_ascii(tail: Option<&[u16]>, ascii: &[u8]) -> bool {
     tail.is_some_and(|tail| tail.iter().copied().eq(ascii.iter().copied().map(u16::from)))
 }
 
+pub(super) fn matches_staged_parent(
+    approved: Slot, observed: Slot, profile_name: &[u16], parent_name: &[u16],
+) -> bool {
+    approved == observed
+        && approved.profile.volume != 0 && approved.profile.volume == approved.parent.volume
+        && approved.profile.file != [0; 16] && approved.parent.file != [0; 16]
+        && approved.profile != approved.parent
+        && normal_path(profile_name) && normal_path(parent_name)
+        && exact_ascii(tail_under(profile_name, parent_name), STK_CONFIG_DIR)
+}
+
 pub(super) fn matches_staged_config(
     approved: Slot, observed: Slot, leaf: Identity,
     profile_name: &[u16], parent_name: &[u16], leaf_name: &[u16],
 ) -> bool {
-    approved == observed
-        && leaf.volume != 0 && leaf.volume == approved.profile.volume
-        && leaf.volume == approved.parent.volume && leaf.file != [0; 16]
-        && approved.profile.file != [0; 16] && approved.parent.file != [0; 16]
-        && approved.profile != approved.parent && leaf != approved.profile && leaf != approved.parent
-        && [profile_name, parent_name, leaf_name].into_iter().all(normal_path)
-        && exact_ascii(tail_under(profile_name, parent_name), STK_CONFIG_DIR)
+    matches_staged_parent(approved, observed, profile_name, parent_name)
+        && leaf.volume == approved.profile.volume && leaf.file != [0; 16]
+        && leaf != approved.profile && leaf != approved.parent && normal_path(leaf_name)
         && exact_ascii(tail_under(parent_name, leaf_name), STK_CONFIG_XML)
 }
 

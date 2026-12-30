@@ -50,3 +50,22 @@ held profile, parent and leaf volume roots agree. Portable tests exercise
 missing and malformed GUID results, non-fixed and non-NTFS facts, and
 pre-read/post-read disagreement. The native test is not a real-game or
 standard-account qualification.
+
+The staged reader can now open the two literal child names relative to an
+independently approved, already-held profile directory, using the
+[existing-only user-mode NtCreateFile contract](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile).
+It checks the profile identity before opening the versioned directory,
+and the exact directory identity, name and volume before opening the leaf.
+Each open uses read-only access, FILE_OPEN, and type-neutral
+FILE_OPEN_REPARSE_POINT; type and reparse attributes are checked on the
+returned handles. No fallback to a path string, creation, write or
+elevation is used. It deliberately does not claim that the original
+profile handle was acquired through a verified ancestry chain, that an
+installed game consumes this configuration, or that a later replacement
+is race-free.
+
+The native held-directory test now also covers direct relative reads,
+wrong approved profiles and parents, an absent leaf with a root fallback
+(which must not be used or created), and a hard-linked leaf refusal.
+The portable sequencing test ensures the parent is not opened after a
+profile refusal, and the leaf is not opened after a parent refusal.

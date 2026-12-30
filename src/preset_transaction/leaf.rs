@@ -101,12 +101,34 @@ fn read_exact_staged<H>(
     Ok((leaf, bytes))
 }
 
+// Sequence the two fixed child opens only after each independently approved
+// identity has been confirmed. No caller-supplied path or name reaches the
+// native child open. The final reader rechecks held handles before and after.
+fn read_staged_children<H, T>(
+    approved: Slot, profile: &H,
+    observe_profile: impl FnOnce(&H) -> io::Result<Identity>,
+    open_parent: impl FnOnce(&H) -> io::Result<H>,
+    observe_parent: impl FnOnce(&H, &H) -> io::Result<Slot>,
+    open_leaf: impl FnOnce(&H) -> io::Result<H>,
+    read: impl FnOnce(&H, &H, &mut H) -> io::Result<T>,
+) -> io::Result<T> {
+    if observe_profile(profile)? != approved.profile {
+        return Err(slot_refused());
+    }
+    let parent = open_parent(profile)?;
+    if observe_parent(profile, &parent)? != approved {
+        return Err(slot_refused());
+    }
+    let mut leaf = open_leaf(&parent)?;
+    read(profile, &parent, &mut leaf)
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
     use crate::windows_abi::{FileInfo, GetFileInformationByHandle};
     use std::{ffi::c_void, fs::File, io::{Read, Seek}, mem::{size_of, offset_of, MaybeUninit},
-              os::windows::io::AsRawHandle};
+              os::windows::io::{AsRawHandle, FromRawHandle}};
 
     // https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_info
     #[repr(C)]
@@ -134,6 +156,85 @@ mod windows {
         fn GetVolumeInformationByHandleW(handle: *mut c_void, volume_name: *mut u16,
             volume_name_units: u32, serial: *mut u32, max_component: *mut u32,
             flags: *mut u32, fs_name: *mut u16, fs_name_units: u32) -> i32;
+    }
+
+    // User-mode, existing-only directory-relative open. Type-neutral
+    // FILE_OPEN_REPARSE_POINT, not the undocumented combination with
+    // FILE_DIRECTORY_FILE. The held result's attributes establish its type.
+    // https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile
+    // https://learn.microsoft.com/windows/win32/api/ntdef/ns-ntdef-_object_attributes
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root: *mut c_void,
+        name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut c_void,
+        security_qos: *mut c_void,
+    }
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_pointer: usize,
+        information: usize,
+    }
+    #[cfg(target_pointer_width = "64")]
+    const _: [(); 16] = [(); size_of::<UnicodeString>()];
+    #[cfg(target_pointer_width = "64")]
+    const _: [(); 48] = [(); size_of::<ObjectAttributes>()];
+    #[cfg(target_pointer_width = "64")]
+    const _: [(); 16] = [(); size_of::<IoStatusBlock>()];
+    #[cfg(target_pointer_width = "64")]
+    const _: [(); 8] = [(); offset_of!(ObjectAttributes, root)];
+    #[cfg(target_pointer_width = "64")]
+    const _: [(); 16] = [(); offset_of!(ObjectAttributes, name)];
+    #[cfg(target_pointer_width = "64")]
+    const _: [(); 24] = [(); offset_of!(ObjectAttributes, attributes)];
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtCreateFile(handle: *mut *mut c_void, desired_access: u32,
+            attributes: *mut ObjectAttributes, status: *mut IoStatusBlock,
+            allocation: *mut i64, file_attributes: u32, share: u32,
+            disposition: u32, options: u32, ea_buffer: *mut c_void, ea_length: u32) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+
+    #[derive(Clone, Copy)]
+    enum Child { VersionedDir, ConfigXml }
+
+    fn open_child(parent: &File, child: Child) -> io::Result<File> {
+        // Exactly one literal component. FILE_OPEN never creates/truncates.
+        // No write/delete access, privilege, backup intent, or path fallback.
+        let name = match child { Child::VersionedDir => "config-0.10", Child::ConfigXml => "config.xml" };
+        let mut units: Vec<u16> = name.encode_utf16().collect();
+        let bytes = (units.len() * 2) as u16;
+        let mut name = UnicodeString { length: bytes, maximum_length: bytes, buffer: units.as_mut_ptr() };
+        let mut attrs = ObjectAttributes { length: size_of::<ObjectAttributes>() as u32,
+            root: parent.as_raw_handle(), name: &mut name, attributes: 0,
+            security_descriptor: std::ptr::null_mut(), security_qos: std::ptr::null_mut() };
+        let mut status = IoStatusBlock { status_or_pointer: 0, information: 0 };
+        let mut handle = std::ptr::null_mut();
+        let result = unsafe { NtCreateFile(&mut handle, 0x0010_0081, &mut attrs,
+            &mut status, std::ptr::null_mut(), 0, 1, 1, 0x0020_0020,
+            std::ptr::null_mut(), 0) };
+        // SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_READ_DATA,
+        // FILE_SHARE_READ, FILE_OPEN,
+        // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+        if result < 0 {
+            return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(result) } as i32));
+        }
+        if handle.is_null() || handle as usize == usize::MAX {
+            return Err(refused());
+        }
+        let file = unsafe { File::from_raw_handle(handle) };
+        if result != 0 { return Err(refused()); }
+        Ok(file)
     }
 
     fn refused() -> io::Error {
@@ -263,6 +364,34 @@ mod windows {
             }), |file| read_with_approved_dirs(approved, profile, parent, file)))
     }
 
+    /// Open only config-0.10 and config.xml relative to an independently
+    /// approved held profile. Never open a path built from the journal.
+    /// This does not establish how the original profile handle was acquired,
+    /// the installed-game identity, or exclusive access for any later write.
+    pub(in super::super) fn read_relative_staged_config(
+        approved: Slot, profile: &File,
+    ) -> io::Result<(Leaf, Vec<u8>)> {
+        read_staged_children(approved, profile,
+            |profile| {
+                let info = observe(profile)?;
+                if !ordinary_directory(info) { return Err(refused()); }
+                observe_volume(profile)?;
+                Ok(info.id)
+            },
+            |profile| open_child(profile, Child::VersionedDir),
+            |profile, parent| {
+                let slot = observe_slot(profile, parent)?;
+                if !slot_name::matches_staged_parent(approved, slot,
+                    &normalized_name(profile)?, &normalized_name(parent)?)
+                    || observe_volume(profile)? != observe_volume(parent)? {
+                    return Err(slot_refused());
+                }
+                Ok(slot)
+            },
+            |parent| open_child(parent, Child::ConfigXml),
+            |profile, parent, leaf| read_staged_config(approved, profile, parent, leaf))
+    }
+
     #[cfg(test)]
     #[test]
     fn held_directories_distinguish_sibling_slots_and_refuse_files() {
@@ -311,6 +440,10 @@ mod windows {
         assert_eq!(leaf.stream_position().unwrap(), 3);
         assert_eq!(read_staged_config(expected, &profile, &parent, &mut leaf).unwrap().1,
                    b"<fixture />");
+        assert_eq!(read_relative_staged_config(expected, &profile).unwrap().1, b"<fixture />");
+        assert!(read_relative_staged_config(expected, &sibling).is_err());
+        assert!(read_relative_staged_config(Slot { parent: observe(&sibling).unwrap().id, ..expected },
+                                            &profile).is_err());
         for wrong in [&near, &fallback] {
             let mut handle = open(wrong);
             handle.seek(std::io::SeekFrom::Start(3)).unwrap();
@@ -320,6 +453,22 @@ mod windows {
         }
         assert!(observe_slot(&profile, &profile).is_err());
         assert!(observe_slot(&profile, &open(&file)).is_err());
+        let missing = root.0.join("Missing profile");
+        let empty = missing.join("config-0.10");
+        fs::create_dir(&missing).unwrap();
+        fs::create_dir(&empty).unwrap();
+        fs::write(missing.join("config.xml"), b"<fallback />").unwrap();
+        let held_missing = open(&missing);
+        let held_empty = open(&empty);
+        let missing_slot = observe_slot(&held_missing, &held_empty).unwrap();
+        assert!(read_relative_staged_config(missing_slot, &held_missing).is_err());
+        assert!(!empty.join("config.xml").exists());
+        assert_eq!(fs::read(missing.join("config.xml")).unwrap(), b"<fallback />");
+        let alias = one.join("alias.xml");
+        fs::hard_link(&file, &alias).unwrap();
+        assert!(read_relative_staged_config(expected, &profile).is_err());
+        assert_eq!(fs::read(&alias).unwrap(), b"<fixture />");
+        fs::remove_file(alias).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"<fixture />");
     }
 
@@ -465,4 +614,23 @@ fn staged_snapshot_requires_stable_names_and_metadata() {
     state = (renamed, false);
     assert!(read_exact_staged(original.slot, &mut state, |s| Ok(s.0.clone()), read).is_err());
     assert!(!state.1);
+}
+
+#[cfg(test)]
+#[test]
+fn relative_children_are_opened_only_after_correct_approved_identity() {
+    let identity = |n| Identity { volume: 12, file: [n; 16] };
+    let slot = Slot { profile: identity(1), parent: identity(2) };
+    let before = |h: &u8| Ok(identity(*h));
+    let parent = |h: &u8| { assert_eq!(*h, 1); Ok(2) };
+    let parent_id = |p: &u8, d: &u8| Ok(Slot { profile: identity(*p), parent: identity(*d) });
+    let leaf = |h: &u8| { assert_eq!(*h, 2); Ok(3) };
+    let read = |p: &u8, d: &u8, f: &mut u8| { assert_eq!((*p, *d, *f), (1, 2, 3)); Ok(b"exact".to_vec()) };
+    assert_eq!(read_staged_children(slot, &1, before, parent, parent_id, leaf, read).unwrap(), b"exact");
+    assert!(read_staged_children(slot, &4, before, |_| panic!("opened wrong profile"),
+        parent_id, leaf, read).is_err());
+    assert!(read_staged_children(slot, &1, before, |_| Ok(4), parent_id,
+        |_| panic!("opened leaf in wrong parent"), read).is_err());
+    assert!(read_staged_children(slot, &1, before, |_| Err(slot_refused()), parent_id,
+        leaf, read).is_err());
 }
