@@ -1,0 +1,87 @@
+name: Qualify existing-only relative staged profile on Windows
+on:
+  push:
+    branches: [rust-staged-relative-native-qa-wip]
+    paths: ['.github/workflows/test-staged-relative-native.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-staged-relative-native-qa-wip'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify relative child admission and native held handles
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD^).Trim() -cne 'aa3e2a5127a52b81f23b33981cb4a2ba517beacb' -or
+              ((@(git diff --name-only HEAD^ HEAD)) -join ',') -cne '.github/workflows/test-staged-relative-native.yml') {
+            throw 'Unexpected qualification source'
+          }
+          if ($env:GITHUB_ACTIONS -cne 'true' -or
+              $env:GITHUB_REPOSITORY -cne 'Get768/FramePreset' -or
+              $env:GITHUB_REF -cne 'refs/heads/rust-staged-relative-native-qa-wip' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP) {
+            throw 'Unexpected qualification lane'
+          }
+          $runner = Get-Item -LiteralPath $env:RUNNER_TEMP
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($runner.FullName))
+          if (-not $runner.PSIsContainer -or $drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -cne 'NTFS') {
+            throw 'Native fixture requires a local NTFS workspace'
+          }
+          $work = Join-Path $runner.FullName ('fp-leaf-' + [Guid]::NewGuid().ToString('N'))
+          $null = New-Item -Path $work -ItemType Directory
+          try {
+            $rustup = (Get-Command rustup.exe -CommandType Application).Source
+            $pin = '1.85.1-x86_64-pc-windows-msvc'
+            $env:CARGO_HOME = Join-Path $work 'cargo'
+            $env:RUSTUP_HOME = Join-Path $work 'rustup'
+            $env:RUSTUP_DIST_SERVER = 'https://static.rust-lang.org'
+            $env:RUSTUP_UPDATE_ROOT = 'https://static.rust-lang.org/rustup'
+            $env:CARGO_PKG_VERSION = '0.1.7'
+            $env:TEMP = $work
+            $env:TMP = $work
+            & $rustup toolchain install $pin --profile minimal --no-self-update
+            $version = (& $rustup run $pin rustc --version --verbose) -join "`n"
+            if ($version -cnotmatch '(?m)^release: 1\.85\.1$' -or
+                $version -cnotmatch '(?m)^host: x86_64-pc-windows-msvc$') { throw 'Unexpected compiler' }
+            $exe = Join-Path $work 'framepreset-leaf-test.exe'
+            & $rustup run $pin rustc --edition 2021 --test -D clashing_extern_declarations src/main.rs -o $exe
+            $portable = @(
+              'only_a_bounded_canonical_guid_volume_name_is_accepted',
+              'nonfixed_and_non_ntfs_filesystems_fail_closed',
+              'volume_mismatch_is_refused_before_read_and_after_read'
+            )
+            foreach ($test in $portable) {
+              $name = 'preset_planner::transaction::volume::tests::' + $test
+              $result = (& $exe --exact $name --nocapture) -join "`n"
+              if ($result -cnotmatch ('(?m)^test ' + [regex]::Escape($name) + ' \.\.\. ok\r?$') -or
+                  $result -cnotmatch '(?m)^test result: ok\. 1 passed; 0 failed;') {
+                throw 'Expected volume policy test did not run'
+              }
+            }
+            $relative = 'preset_planner::transaction::leaf::relative_children_are_opened_only_after_correct_approved_identity'
+            $result = (& $exe --exact $relative --nocapture) -join "`n"
+            if ($result -cnotmatch ('(?m)^test ' + [regex]::Escape($relative) + ' \.\.\. ok\r?$') -or
+                $result -cnotmatch '(?m)^test result: ok\. 1 passed; 0 failed;') { throw 'Expected relative child policy test did not run' }
+            $fixture = 'preset_planner::transaction::leaf::windows::held_directories_distinguish_sibling_slots_and_refuse_files'
+            $result = (& $exe --exact $fixture --nocapture) -join "`n"
+            if ($result -cnotmatch ('(?m)^test ' + [regex]::Escape($fixture) + ' \.\.\. ok\r?$') -or
+                $result -cnotmatch '(?m)^test result: ok\. 1 passed; 0 failed;') { throw 'Expected native test did not run' }
+            if (@(Get-ChildItem -LiteralPath $work -Directory -Filter 'FramePreset dirs *').Count -ne 0) {
+              throw 'Native slot fixture left a scratch directory'
+            }
+            Write-Output 'FRAMEPRESET_NATIVE_RELATIVE_CHILD_PASS fixed_ntfs=yes guid_root=same unicode=yes relative_config=read wrong_profile=refused wrong_parent=refused absent_leaf=not_created root_fallback=refused hardlink=refused inputs=unchanged install=no'
+          } finally {
+            $env:TEMP = $runner.FullName
+            $env:TMP = $runner.FullName
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }
