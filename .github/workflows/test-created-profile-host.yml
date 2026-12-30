@@ -1,0 +1,29 @@
+name: Diagnose distinct standard-account profile provisioning
+on:
+  push:
+    branches: [rust-created-profile-host-wip]
+    paths: ['.github/workflows/test-created-profile-host.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'Get768/FramePreset' && !github.event.repository.private && github.ref == 'refs/heads/rust-created-profile-host-wip'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Qualify explicit Windows profile creation and standard logon
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD^).Trim() -cne 'e1a8b73e7f93de215373063fc9c4aa51d6f7aab1' -or
+              ((@(git diff --name-only HEAD^ HEAD)) -join ',') -cne '.github/workflows/test-created-profile-host.yml,tools/windows/test-created-profile-host.ps1' -or
+              (git hash-object tools/windows/test-created-profile-host.ps1).Trim() -cne '4a2b88f2f6c3677cab14b4c9032556fbd308dc10') {
+            throw 'Unexpected qualification source'
+          }
+          & ./tools/windows/test-created-profile-host.ps1
