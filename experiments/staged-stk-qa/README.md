@@ -95,3 +95,38 @@ disposable-fixture read path, not installed-game discovery or production
 Apply/Undo. The caller must establish consent and a trusted expected path and
 identities independently; the existing native test opens only its own scratch
 profile.
+
+### Disposable no-replace transaction fixture (test-only)
+
+A separate compiled-test-only experiment models three exact names: live
+configuration, escrow and candidate. The independent approval supplies a
+verified slot and two distinct file identities, exact bytes and observed
+normal-file metadata. Journal phase determines direction. An occupied,
+unverified, hard-linked, foreign or mismatched name never authorizes a
+replacement. The gap after relocating the original is recognized only
+when the exact old file is held in escrow and the exact durable candidate
+is held at its approved name. A completed operation does not reassert itself.
+
+The Windows test uses the documented
+[existing-only NtCreateFile](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile)
+and [SetFileInformationByHandle/FileRenameInfo](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_rename_info)
+with one literal child name, a pinned ordinary parent handle, exclusive
+source handles and ReplaceIfExists false. It creates and flushes its own
+fixture files, records the pending direction in a new journal, and checks
+the actual identities and bytes before and after each rename. It reopens
+the intentional missing-leaf gap, deliberately interposes two owned collision
+files, and requires their contents to remain unchanged. It then separately
+requests an undo, restoring the original file identity and bytes, and retains
+the candidate. Owner, primary group, DACL and attributes are observed and
+must match before any move; this does not verify SACLs, alternate data
+streams, all security semantics, durability after power loss, or independent
+crash-process approval. The fixture's original and candidate are independently
+created in its own directory. No production config writer, real game,
+installation, privilege change, FPS or standard-account qualification follows.
+
+A subsequent integration must establish explicit independently durable
+slot/identity approval, exclusive held ancestry, durable phase and
+identity-based restart across processes, full metadata/stream policy and
+game consumption before enabling Apply/Undo. Never remove a foreign live
+file to recover a gap; the test removes only its own deliberately created
+collision fixtures.

@@ -12,6 +12,9 @@ mod leaf;
 mod slot_name;
 #[path = "preset_transaction/volume.rs"]
 mod volume;
+#[cfg(test)]
+#[path = "preset_transaction/rename_plan.rs"]
+mod rename_plan;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
 

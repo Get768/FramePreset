@@ -486,6 +486,9 @@ mod windows {
     }
 
     #[cfg(test)]
+    mod rename_fixture { include!("rename_fixture.rs"); }
+
+    #[cfg(test)]
     #[test]
     fn held_directories_distinguish_sibling_slots_and_refuse_files() {
         use std::{fs, time::{SystemTime, UNIX_EPOCH}, path::PathBuf,
