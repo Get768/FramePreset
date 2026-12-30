@@ -11,6 +11,7 @@ pub const PICK:u16=109;
 pub const BACK:u16=110;
 pub const LIST:u16=111;
 pub const GAME_EXE:u16=126;
+pub const FOLDER:u16=127;
 pub const TIMER:usize=7;
 pub const DEADLINE:usize=8;
 const EXPECTED_FIXTURE:u32=989_898_901;
@@ -22,13 +23,14 @@ pub struct Pane {
     pending:Option<Receiver<ScanOutcome>>,
     problem:Option<ScanProblem>,
     rows:Option<DiscoveryReport>,
+    standalone:Option<Result<Vec<crate::steam_discovery::standalone_catalog::Candidate>,crate::steam_discovery::standalone_catalog::ScanError>>,
     smoke:bool,
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 enum ScanProblem { NoSources, Failed }
 
-enum ScanOutcome { Inventory(DiscoveryReport), Problem(ScanProblem) }
+enum ScanOutcome { Inventory(DiscoveryReport), Standalone(Result<Vec<crate::steam_discovery::standalone_catalog::Candidate>,crate::steam_discovery::standalone_catalog::ScanError>), Problem(ScanProblem) }
 
 fn scan(root:Option<PathBuf>, default_inputs:impl FnOnce()->Vec<LauncherPath>)->ScanOutcome{
     let inputs=match root {Some(p)=>vec![LauncherPath::SteamLibrary(p)],None=>default_inputs()};
@@ -52,7 +54,7 @@ fn problem_label(problem:ScanProblem)->[&'static str;10]{
 }
 
 #[derive(Clone,Copy)]
-struct Controls {nav:HWND, scan:HWND, pick:HWND, back:HWND, list:HWND, preview:HWND, game_exe:HWND}
+struct Controls {nav:HWND, scan:HWND, pick:HWND, back:HWND, list:HWND, preview:HWND, game_exe:HWND, folder:HWND}
 
 #[repr(C)]
 struct Browse {
@@ -143,6 +145,17 @@ mod tests {
     }
 
     #[test]
+    fn folder_action_is_localized_and_cannot_enable_a_profile(){
+        for language in 0..10 {
+            assert!(!GAMES[language].is_empty());
+            assert!(!PARTIAL[language].is_empty());
+        }
+        let pane=Pane{standalone:Some(Ok(Vec::new())),..Pane::default()};
+        assert!(pane.rows.is_none());
+        assert!(pane.standalone.as_ref().unwrap().as_ref().unwrap().is_empty());
+    }
+
+    #[test]
     fn inventory_distinguishes_no_source_from_empty_or_invalid_scan() {
         assert!(matches!(scan(None,Vec::new),ScanOutcome::Problem(ScanProblem::NoSources)));
         let selected=scan(Some(PathBuf::from("non-absolute-fixture")),||panic!("explicit choice must not scan Steam hints"));
@@ -168,7 +181,8 @@ mod tests {
 
 pub fn label(id:u16)->&'static str{
     match id {
-        NAV=>"Steam",
+        NAV=>tr(GAMES),
+        FOLDER=>tr(["Scan game folder…","Папка игр…","Carpeta de juegos…","Pasta de jogos…","Spielordner…","Dossier de jeux…","游戏文件夹…","ゲームフォルダー…","Oyun klasörü…","Folder gier…"]),
         GAME_EXE=>tr(["Check game EXE…","Проверить EXE игры…","Comprobar EXE del juego…","Verificar EXE do jogo…","Spiel-EXE prüfen…","Vérifier l’EXE du jeu…","检查游戏 EXE…","ゲームの EXE を確認…","Oyun EXE’sini denetle…","Sprawdź EXE gry…"]),
         SCAN=>tr(["Scan Steam","Проверить Steam","Buscar en Steam","Buscar no Steam","Steam prüfen","Analyser Steam","扫描 Steam","Steam を調べる","Steam’i tara","Skanuj Steam"]),
         PICK=>tr(["Choose library…","Выбрать папку…","Elegir biblioteca…","Escolher biblioteca…","Bibliothek wählen…","Choisir une bibliothèque…","选择游戏库…","ライブラリを選択…","Kitaplık seç…","Wybierz bibliotekę…"]),
@@ -194,12 +208,12 @@ pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
     let c=Controls {
         nav:button(NAV,0x5001_000B),scan:button(SCAN,0x4001_000B),pick:button(PICK,0x4001_000B),
         back:button(BACK,0x4001_000B),
-        game_exe:button(GAME_EXE,0x4001_000B),
+        game_exe:button(GAME_EXE,0x4001_000B),folder:button(FOLDER,0x4001_000B),
         preview:button(super::preset_ui::OPEN,0x4001_000B),
         list:CreateWindowExW(0x0200,utf16("LISTBOX").as_ptr(),utf16("").as_ptr(),0x4021_0101,
             0,0,10,10,w,LIST as usize as Handle,instance,null_mut()),
     };
-    if [c.nav,c.scan,c.pick,c.back,c.list,c.preview,c.game_exe].iter().any(|h|h.is_null()){
+    if [c.nav,c.scan,c.pick,c.back,c.list,c.preview,c.game_exe,c.folder].iter().any(|h|h.is_null()){
         return Err("Could not create the Steam inventory controls.".into());
     }
     SendMessageW(c.list,0x0030,GetStockObject(17) as usize,1);
@@ -208,7 +222,7 @@ pub unsafe fn setup(w:HWND,instance:Handle)->Result<(),String> {
 }
 pub unsafe fn relabel(){
     if let Some(c)=with(|s|s.steam.controls).flatten() {
-        for (h,id) in [(c.nav,NAV),(c.scan,SCAN),(c.pick,PICK),(c.back,BACK),(c.game_exe,GAME_EXE)]{
+        for (h,id) in [(c.nav,NAV),(c.scan,SCAN),(c.pick,PICK),(c.back,BACK),(c.game_exe,GAME_EXE),(c.folder,FOLDER)]{
             SetWindowTextW(h,utf16(if id==super::preset_ui::OPEN{super::preset_ui::label(id)}else{label(id)}).as_ptr());InvalidateRect(h,null(),0);
         }
         SetWindowTextW(c.preview,utf16(super::preset_ui::label(super::preset_ui::OPEN)).as_ptr());
@@ -226,22 +240,23 @@ pub unsafe fn layout(w:HWND){
     if show {
         mv(c.scan,x,y,120,36);mv(c.pick,x+131,y,170,36);mv(c.back,x+312,y,169,36);
         let bottom=client(w).bottom*96/dpi(w) as i32;
-        let room=(bottom-y-202).max(80);
+        let room=(bottom-y-242).max(48);
+        mv(c.folder,x,bottom-146,195,36);
         mv(c.preview,x,bottom-106,195,36);
         mv(c.game_exe,x+206,bottom-106,232,36);
         mv(c.list,x,y+72,(l.main.w-28).max(12),room);
         if !b.is_null(){ShowWindow(b,0);}
     }
-    for (h,show) in [(c.nav,!csv&&!show&&!preset&&!comparison),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show),(c.preview,can_preview),(c.game_exe,show)] {
+    for (h,show) in [(c.nav,!csv&&!show&&!preset&&!comparison),(c.scan,show),(c.pick,show),(c.back,show),(c.list,show),(c.preview,can_preview),(c.game_exe,show),(c.folder,show)] {
         ShowWindow(h,if show{5}else{0});
     }
 }
-unsafe fn choose(w:HWND)->Option<PathBuf> {
+unsafe fn choose(w:HWND, standalone:bool)->Option<PathBuf> {
     let initialized=OleInitialize(null_mut());
     if initialized<0 {return None;}
     let mut name=[0u16;260];
     let mut path=[0u16;260];
-    let title=utf16(tr(["Choose one Steam library folder","Выберите одну папку библиотеки Steam","Elige una biblioteca de Steam","Escolha uma pasta da biblioteca Steam","Einen Steam-Bibliotheksordner wählen","Choisir un dossier de bibliothèque Steam","选择一个 Steam 库文件夹","Steam ライブラリのフォルダーを選択","Bir Steam kitaplığı klasörü seçin","Wybierz jeden folder biblioteki Steam"]));
+    let title=if standalone {utf16(label(FOLDER))} else {utf16(tr(["Choose one Steam library folder","Выберите одну папку библиотеки Steam","Elige una biblioteca de Steam","Escolha uma pasta da biblioteca Steam","Einen Steam-Bibliotheksordner wählen","Choisir un dossier de bibliothèque Steam","选择一个 Steam 库文件夹","Steam ライブラリのフォルダーを選択","Bir Steam kitaplığı klasörü seçin","Wybierz jeden folder biblioteki Steam"]))};
     let mut info=Browse{owner:w,root:null_mut(),display:name.as_mut_ptr(),label:title.as_ptr(),flags:0x241,
         callback:null_mut(),data:0,image:0}; // folders, new dialog, no New Folder button.
     let item=SHBrowseForFolderW(&mut info);
@@ -334,7 +349,8 @@ pub unsafe fn command(w:HWND,id:u16){
             };
             MessageBoxW(w,utf16(status).as_ptr(),utf16(label(GAME_EXE)).as_ptr(),0x40);
         }
-        PICK=>{ if let Some(path)=choose(w){start(w,Some(path),false);} }
+        PICK=>{ if let Some(path)=choose(w,false){start(w,Some(path),false);} }
+        FOLDER if visible()=>{if let Some(path)=choose(w,true){start_folder(w,path);}}
         id if id==super::preset_ui::OPEN=>{
             if visible()&&!super::preset_ui::busy(){
                 if let Some(game)=selected_frostpunk(){super::preset_ui::open_selected(w,game);}
@@ -343,6 +359,21 @@ pub unsafe fn command(w:HWND,id:u16){
         LIST=>{super::layout_control(w);InvalidateRect(w,null(),0);}
         _=>{}
     }
+}
+unsafe fn start_folder(w:HWND,path:PathBuf){
+    if with(|s|s.steam.pending.is_some()).unwrap_or_default(){return;}
+    let (tx,rx)=mpsc::channel();
+    if SetTimer(w,TIMER,80,null_mut())==0 || thread::Builder::new()
+        .name("framepreset-folder-inventory".into()).spawn(move||{
+            let _=tx.send(ScanOutcome::Standalone(crate::steam_discovery::standalone_catalog::scan(&path)));
+        }).is_err(){
+        KillTimer(w,TIMER);
+        with(|s|{s.steam.rows=None;s.steam.standalone=None;s.steam.problem=Some(ScanProblem::Failed);});
+    }else{
+        with(|s|{s.steam.pending=Some(rx);s.steam.visible=true;s.steam.rows=None;s.steam.standalone=None;s.steam.problem=None;s.steam.smoke=false;});
+    }
+    if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){let _=populate(list);}
+    super::layout_control(w);InvalidateRect(w,null(),0);
 }
 pub unsafe fn start(w:HWND,root:Option<PathBuf>,smoke:bool){
     if with(|s|s.steam.pending.is_some()).unwrap_or_default(){return;}
@@ -359,7 +390,7 @@ pub unsafe fn start(w:HWND,root:Option<PathBuf>,smoke:bool){
         }
         return;
     }
-    with(|s|{s.steam.pending=Some(rx);s.steam.visible=true;s.steam.rows=None;s.steam.problem=None;s.steam.smoke=smoke;});
+    with(|s|{s.steam.pending=Some(rx);s.steam.visible=true;s.steam.rows=None;s.steam.standalone=None;s.steam.problem=None;s.steam.smoke=smoke;});
     if let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten(){let _=populate(list);}
     if smoke && SetTimer(w,DEADLINE,15000,null_mut())==0 {fail(w);return;}
     super::layout_control(w);InvalidateRect(w,null(),0);
@@ -377,6 +408,12 @@ pub unsafe fn poll(w:HWND){
                 s.steam.rows=Some(report);
                 s.steam.problem=None;
                 passed
+            }
+            ScanOutcome::Standalone(result)=>{
+                s.steam.rows=None;
+                s.steam.standalone=Some(result);
+                s.steam.problem=None;
+                false
             }
             ScanOutcome::Problem(problem)=>{
                 s.steam.rows=None;
@@ -408,8 +445,10 @@ fn profile(verified:bool)->&'static str{
     }
 }
 unsafe fn populate(h:HWND)->bool{
-    let rows=with(|s|s.steam.rows.as_ref().map(|report|report.games.iter()
-        .map(|g|(g.title.clone(),g.app_id,matches!(g.profile,ProfileStatus::Verified{..}))).collect::<Vec<_>>())).flatten().unwrap_or_default();
+    let rows=with(|s|s.steam.standalone.as_ref().and_then(|r|r.as_ref().ok()).map(|r|r.iter()
+        .map(|g|(g.executable.to_string_lossy().into_owned(),format!("{:?}",g.hint),false)).collect::<Vec<_>>())
+        .or_else(||s.steam.rows.as_ref().map(|report|report.games.iter()
+        .map(|g|(g.title.clone(),g.app_id.to_string(),matches!(g.profile,ProfileStatus::Verified{..}))).collect::<Vec<_>>() ))).flatten().unwrap_or_default();
     SendMessageW(h,0x000B,0,0); // WM_SETREDRAW
     SendMessageW(h,0x0184,0,0); // LB_RESETCONTENT
     let count=rows.len() as isize;
@@ -426,7 +465,7 @@ unsafe fn populate(h:HWND)->bool{
 }
 pub unsafe fn paint(w:HWND,dc:HDC){
     let l=logical(w);let d=dpi(w);let x=l.main.x+14;let y=l.main.y;let width=(l.main.w-28).max(10);
-    text(dc,Rect::new(x,y+3,width,34),d,tr(["Steam library","Библиотека Steam","Biblioteca de Steam","Biblioteca Steam","Steam-Bibliothek","Bibliothèque Steam","Steam 游戏库","Steam ライブラリ","Steam kitaplığı","Biblioteka Steam"]),26,true,p::TEXT,false);
+    text(dc,Rect::new(x,y+3,width,34),d,tr(["Game library","Библиотека игр","Biblioteca de juegos","Biblioteca de jogos","Spielbibliothek","Bibliothèque de jeux","游戏库","ゲームライブラリ","Oyun kitaplığı","Biblioteka gier"]),26,true,p::TEXT,false);
     text(dc,Rect::new(x,y+44,width,24),d,tr(["Read-only inventory. No games or settings are changed.","Только просмотр. Игры и настройки не меняются.","Inventario de solo lectura. No se modifican juegos ni ajustes.","Inventário somente leitura. Jogos e configurações não mudam.","Nur zur Ansicht. Spiele und Einstellungen bleiben unverändert.","Inventaire en lecture seule. Aucun jeu ni réglage modifié.","只读清单，不修改游戏或设置。","読み取り専用です。ゲームや設定は変更しません。","Salt okunur liste. Oyunlar ve ayarlar değiştirilmez.","Tylko do odczytu. Gry ani ustawienia nie są zmieniane."]),12,false,p::MUTED,false);
     let (pending,data,problem,list)=with(|s|(
         s.steam.pending.is_some(),
@@ -434,8 +473,18 @@ pub unsafe fn paint(w:HWND,dc:HDC){
         s.steam.problem,
         s.steam.controls.map(|c|c.list)
     )).unwrap_or((false,None,None,None));
+    let folder_status=with(|s|s.steam.standalone.as_ref().map(|r|match r {
+        Ok(rows)=>result_status(s.language,rows.len(),0,false),
+        Err(_)=>tr(["Folder scan incomplete or unavailable. Choose a smaller local folder.",
+            "Папка недоступна или список слишком велик. Выберите меньшую локальную папку.",
+            "Carpeta no disponible o demasiado grande.","Pasta indisponível ou grande demais.",
+            "Ordner nicht verfügbar oder zu groß.","Dossier indisponible ou trop grand.",
+            "文件夹不可用或过大。","フォルダーが利用できないか大きすぎます。",
+            "Klasör kullanılamıyor veya çok büyük.","Folder niedostępny lub zbyt duży."]).to_owned()
+    })).flatten();
     let status=if pending{
-        tr(["Reading Steam metadata…","Чтение данных Steam…","Leyendo datos de Steam…","Lendo dados do Steam…","Steam-Daten werden gelesen…","Lecture des données Steam…","正在读取 Steam 数据…","Steam データを確認中…","Steam verileri okunuyor…","Odczytywanie danych Steam…"]).to_owned()
+        tr(["Reading game metadata…","Чтение данных игр…","Leyendo datos de juegos…","Lendo dados dos jogos…","Spieldaten werden gelesen…","Lecture des données de jeux…","正在读取游戏数据…","ゲームデータを確認中…","Oyun verileri okunuyor…","Odczytywanie danych gier…"]).to_owned()
+    }else if let Some(status)=folder_status{status
     }else if let Some(problem)=problem{
         tr(problem_label(problem)).to_owned()
     }else if let Some((count,issues,truncated))=data{
