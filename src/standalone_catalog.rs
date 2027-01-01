@@ -109,6 +109,20 @@ mod tests {
         assert_eq!(fs::read(root.join("Game.pck")).unwrap(),pack);
     }
     #[test]
+    fn candidate_limit_is_inclusive_and_never_returns_a_partial_catalog() {
+        let f=Fixture::new();
+        for n in 0..MAX_CANDIDATES {
+            f.unity("games",&format!("Game{n:03}"));
+        }
+        let rows=scan(&f.0).unwrap();
+        assert_eq!(rows.len(),MAX_CANDIDATES);
+        assert!(rows.windows(2).all(|pair|pair[0].executable<pair[1].executable));
+        let extra=f.unity("games","Extra");
+        let before=fs::read(&extra).unwrap();
+        assert_eq!(scan(&f.0),Err(ScanError::CandidateLimit));
+        assert_eq!(fs::read(extra).unwrap(),before);
+    }
+    #[test]
     fn incomplete_listing_refuses_all_results() {
         let f=Fixture::new(); f.unity("A","Game");
         for i in 0..MAX_ENTRIES { fs::write(f.0.join(format!("extra{i}")),b"").unwrap(); }
