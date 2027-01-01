@@ -271,21 +271,9 @@ unsafe fn choose(w:HWND, standalone:bool)->Option<PathBuf> {
     OleUninitialize();
     data
 }
-pub unsafe fn command(w:HWND,id:u16){
-    match id {
-        NAV|BACK=>{
-            with(|s|s.steam.visible=id==NAV);
-            super::layout_control(w);InvalidateRect(w,null(),0);
-        }
-        SCAN=>start(w,None,false),
-        GAME_EXE if visible()=>{
-            use crate::steam_discovery::{standalone_monitor_hint, StandaloneHint::*};
-            let outcome=match super::csv_file::pick_game(w,label(GAME_EXE)) {
-                Ok(None)=>return,
-                Ok(Some(path))=>standalone_monitor_hint(std::path::Path::new(&path)),
-                Err(_)=>Unknown,
-            };
-            let status=match outcome {
+fn standalone_status(outcome:crate::steam_discovery::StandaloneHint)->&'static str {
+    use crate::steam_discovery::StandaloneHint::*;
+    match outcome {
                 Unity=>{
                 tr(["Standalone Unity game. Monitoring only; no settings can be changed.",
                     "Игра Unity. Только наблюдение: настройки не меняются.",
@@ -348,7 +336,48 @@ pub unsafe fn command(w:HWND,id:u16){
                     "認識可能な単体ゲームの構成と一致しませんでした。",
                     "Dosya, tanınan bağımsız oyun düzeniyle eşleşmedi.",
                     "Plik nie pasuje do rozpoznawanego układu samodzielnej gry."]),
+    }
+}
+
+fn details_hint()->&'static str {
+    tr(["Double-click for details","Двойной щелчок: подробности","Doble clic para detalles",
+        "Clique duas vezes para detalhes","Doppelklick für Details","Double-cliquez pour les détails",
+        "双击查看详情","ダブルクリックで詳細","Ayrıntılar için çift tıklayın","Kliknij dwukrotnie, aby zobaczyć szczegóły"])
+}
+
+fn details_text(path:&std::path::Path,hint:crate::steam_discovery::StandaloneHint)->Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain("\n\n".encode_utf16())
+        .chain(standalone_status(hint).encode_utf16()).chain(Some(0)).collect()
+}
+
+pub unsafe fn open_details(w:HWND) {
+    if !visible() {return;}
+    let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten() else{return};
+    let index=SendMessageW(list,0x0188,0,0);
+    if index<0 {return;}
+    let selected=with(|s|s.steam.standalone.as_ref()?.as_ref().ok()?.get(index as usize)
+        .map(|r|(r.executable.clone(),r.hint))).flatten();
+    if let Some((path,hint))=selected {
+        MessageBoxW(w,details_text(&path,hint).as_ptr(),utf16(label(GAME_EXE)).as_ptr(),0x40);
+    }
+}
+
+pub unsafe fn command(w:HWND,id:u16){
+    match id {
+        NAV|BACK=>{
+            with(|s|s.steam.visible=id==NAV);
+            super::layout_control(w);InvalidateRect(w,null(),0);
+        }
+        SCAN=>start(w,None,false),
+        GAME_EXE if visible()=>{
+            use crate::steam_discovery::{standalone_monitor_hint, StandaloneHint::Unknown};
+            let outcome=match super::csv_file::pick_game(w,label(GAME_EXE)) {
+                Ok(None)=>return,
+                Ok(Some(path))=>standalone_monitor_hint(std::path::Path::new(&path)),
+                Err(_)=>Unknown,
             };
+            let status=standalone_status(outcome);
             MessageBoxW(w,utf16(status).as_ptr(),utf16(label(GAME_EXE)).as_ptr(),0x40);
         }
         PICK=>{ if let Some(path)=choose(w,false){start(w,Some(path),false);} }
@@ -487,7 +516,9 @@ pub unsafe fn paint(w:HWND,dc:HDC){
         s.steam.controls.map(|c|c.list)
     )).unwrap_or((false,None,None,None));
     let folder_status=with(|s|s.steam.standalone.as_ref().map(|r|match r {
-        Ok(rows)=>result_status(s.language,rows.len(),0,false),
+        Ok(rows)=>if rows.is_empty(){result_status(s.language,0,0,false)}else{
+            format!("{} · {}",result_status(s.language,rows.len(),0,false),details_hint())
+        },
         Err(_)=>tr(["Folder scan incomplete or unavailable. Choose a smaller local folder.",
             "Папка недоступна или список слишком велик. Выберите меньшую локальную папку.",
             "Carpeta no disponible o demasiado grande.","Pasta indisponível ou grande demais.",
@@ -560,5 +591,19 @@ mod relabel_selection_tests {
             assert!(relabel_list(list,||{fill("A","B");true}));
             assert_eq!(SendMessageW(list,0x0188,0,0),-1);
         }
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+    #[test]
+    fn details_include_exact_unicode_path_and_read_only_status() {
+        let path=std::path::Path::new(r"C:\Games\東京\Game.exe");
+        let text=details_text(path,crate::steam_discovery::StandaloneHint::Unity);
+        assert_eq!(text.last(),Some(&0));
+        let text=String::from_utf16(&text[..text.len()-1]).unwrap();
+        assert!(text.starts_with(r"C:\Games\東京\Game.exe"));
+        assert!(text.contains("Unity"));
     }
 }

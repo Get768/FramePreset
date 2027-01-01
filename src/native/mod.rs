@@ -240,6 +240,10 @@ unsafe extern "system" fn main_proc(w: HWND, msg: u32, a: usize, b: isize) -> is
             cancel_motion(w);
             steam_ui::command(w,a as u16);
         }
+        0x0111 if a as u16==steam_ui::LIST && (a>>16) as u16==2 => {
+            cancel_motion(w);
+            steam_ui::open_details(w);
+        }
         0x0111 if compare_ui::is_button(a as u16) && (a>>16) as u16==0 => {
             cancel_motion(w);
             compare_ui::command(w,a as u16);
