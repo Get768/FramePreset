@@ -226,7 +226,9 @@ pub unsafe fn relabel(){
             SetWindowTextW(h,utf16(if id==super::preset_ui::OPEN{super::preset_ui::label(id)}else{label(id)}).as_ptr());InvalidateRect(h,null(),0);
         }
         SetWindowTextW(c.preview,utf16(super::preset_ui::label(super::preset_ui::OPEN)).as_ptr());
-        populate(c.list);
+        // Relabeling does not replace the underlying inventory. Preserve the
+        // selected row only for this same-data repaint, never for a new scan.
+        relabel_list(c.list, || populate(c.list));
     }
 }
 pub unsafe fn layout(w:HWND){
@@ -444,6 +446,17 @@ fn profile(verified:bool)->&'static str{
         tr(["Read-only listing","Только просмотр","Solo lectura","Somente leitura","Nur zur Ansicht","Lecture seule","仅供查看","読み取り専用","Salt okunur","Tylko do odczytu"])
     }
 }
+// Preserve selection only while repainting the same ordered inventory.
+// A failed rebuild must never select a stale row.
+unsafe fn relabel_list(list:HWND, rebuild:impl FnOnce()->bool)->bool {
+    let selected=SendMessageW(list,0x0188,0,0); // LB_GETCURSEL
+    let published=rebuild();
+    if published && selected>=0 {
+        SendMessageW(list,0x0186,selected as usize,0); // LB_SETCURSEL
+    }
+    published
+}
+
 unsafe fn populate(h:HWND)->bool{
     let rows=with(|s|s.steam.standalone.as_ref().and_then(|r|r.as_ref().ok()).map(|r|r.iter()
         .map(|g|(g.executable.to_string_lossy().into_owned(),format!("{:?}",g.hint),false)).collect::<Vec<_>>())
@@ -512,6 +525,40 @@ pub unsafe fn paint(w:HWND,dc:HDC){
                 card(dc,details,d,p::PANEL,8);
                 text(dc,Rect::new(x+10,bottom-59,width-20,32),d,&path,12,false,p::MUTED,false);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod relabel_selection_tests {
+    use super::*;
+    #[test]
+    fn native_list_relabel_preserves_only_successful_same_data_selection() {
+        unsafe {
+            let instance=GetModuleHandleW(null());
+            let parent=CreateWindowExW(0,utf16("STATIC").as_ptr(),utf16("").as_ptr(),
+                0,0,0,100,100,null_mut(),null_mut(),instance,null_mut());
+            assert!(!parent.is_null());
+            struct Window(HWND);
+            impl Drop for Window { fn drop(&mut self) { unsafe { DestroyWindow(self.0); } } }
+            let _parent=Window(parent);
+            let list=CreateWindowExW(0,utf16("LISTBOX").as_ptr(),utf16("").as_ptr(),
+                0x4000_0001,0,0,100,100,parent,null_mut(),instance,null_mut());
+            assert!(!list.is_null());
+            let fill=|a:&str,b:&str| {
+                SendMessageW(list,0x0184,0,0); // LB_RESETCONTENT
+                for text in [a,b] {
+                    assert!(SendMessageW(list,0x0180,0,utf16(text).as_ptr() as isize)>=0);
+                }
+            };
+            fill("First","Second");
+            assert_eq!(SendMessageW(list,0x0186,1,0),1);
+            assert!(relabel_list(list,||{fill("Первый","Второй");true}));
+            assert_eq!(SendMessageW(list,0x0188,0,0),1);
+            assert!(!relabel_list(list,||{SendMessageW(list,0x0184,0,0);false}));
+            assert_eq!(SendMessageW(list,0x0188,0,0),-1);
+            assert!(relabel_list(list,||{fill("A","B");true}));
+            assert_eq!(SendMessageW(list,0x0188,0,0),-1);
         }
     }
 }

@@ -38,3 +38,8 @@ engine/version, supported optimization profile, or proof of absent
 anti-cheat. The other existing engine probes remain monitor-only. If more
 than one layout matches, no single engine is inferred. Direct inner
 binaries, alternate package formats and non-x64 layouts may remain unknown.
+
+Changing the interface language preserves the selected row when the same
+inventory is relabeled. A fresh scan or failed list rebuild does not carry
+selection forward. The Windows list-box regression is compiled as a native
+test; running it on Windows is still required for native UI acceptance.
