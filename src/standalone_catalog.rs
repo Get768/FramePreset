@@ -34,7 +34,8 @@ pub fn scan(root: &Path) -> Result<Vec<Candidate>, ScanError> {
             continue;
         }
         let hint = standalone_monitor_hint(&path);
-        if matches!(hint, StandaloneHint::Unity | StandaloneHint::Godot | StandaloneHint::Unreal) {
+        if matches!(hint, StandaloneHint::Unity | StandaloneHint::Godot | StandaloneHint::Unreal
+            | StandaloneHint::UnityGodotConflict | StandaloneHint::MultipleMarkers) {
             if candidates.len() == MAX_CANDIDATES { return Err(ScanError::CandidateLimit); }
             candidates.push(Candidate { executable: path, hint });
         }
@@ -83,6 +84,29 @@ mod tests {
         assert_eq!(rows.iter().map(|r| &r.executable).collect::<Vec<_>>(),vec![&a,&b]);
         assert!(rows.iter().all(|r| r.hint==StandaloneHint::Unity));
         assert_eq!(fs::read(a).unwrap(),before);
+    }
+    #[test]
+    fn conflicting_markers_are_visible_but_never_admit_a_profile() {
+        let f=Fixture::new();
+        let exe=f.unity("A","Game");
+        let root=exe.parent().unwrap();
+        let mut pack=vec![0u8;88];
+        pack[..4].copy_from_slice(b"GDPC");
+        pack[4..8].copy_from_slice(&2u32.to_le_bytes());
+        pack[8..12].copy_from_slice(&4u32.to_le_bytes());
+        fs::write(root.join("Game.pck"), &pack).unwrap();
+        let before=fs::read(&exe).unwrap();
+        let rows=scan(&f.0).unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].hint,StandaloneHint::UnityGodotConflict);
+        let paks=root.join("Game/Content/Paks");
+        fs::create_dir_all(&paks).unwrap();
+        fs::write(paks.join("Game-Windows.pak"),b"fixture").unwrap();
+        let rows=scan(&f.0).unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].hint,StandaloneHint::MultipleMarkers);
+        assert_eq!(fs::read(&exe).unwrap(),before);
+        assert_eq!(fs::read(root.join("Game.pck")).unwrap(),pack);
     }
     #[test]
     fn incomplete_listing_refuses_all_results() {
