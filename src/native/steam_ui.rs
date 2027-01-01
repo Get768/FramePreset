@@ -496,8 +496,16 @@ pub unsafe fn paint(w:HWND,dc:HDC){
     if let Some(list)=list {
         let i=SendMessageW(list,0x0188,0,0);
         if i>=0 {
-            let item=with(|s|s.steam.rows.as_ref().and_then(|r|r.games.get(i as usize))
-                .map(|g|g.local_path.to_string_lossy().into_owned())).flatten();
+            // The same list control displays either Steam rows or standalone
+            // candidates. Resolve against the active dataset, never a stale row.
+            let item=with(|s| {
+                if let Some(result)=s.steam.standalone.as_ref() {
+                    return result.as_ref().ok()?.get(i as usize)
+                        .map(|g|g.executable.to_string_lossy().into_owned());
+                }
+                s.steam.rows.as_ref()?.games.get(i as usize)
+                    .map(|g|g.local_path.to_string_lossy().into_owned())
+            }).flatten();
             if let Some(path)=item {
                 let bottom=client(w).bottom*96/d as i32;
                 let details=Rect::new(x,bottom-61,width,39);
