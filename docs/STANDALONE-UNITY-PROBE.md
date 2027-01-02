@@ -44,6 +44,6 @@ inventory is relabeled. A fresh scan or failed list rebuild does not carry
 selection forward. The Windows list-box regression is compiled as a native
 test; running it on Windows is still required for native UI acceptance.
 
-Double-click a standalone result to view its exact local path and the
+Select a standalone result and press Enter, or double-click it, to view its exact local path and the
 read-only engine hint. This does not open the game or change settings.
 The native list interaction still requires a Windows UI run to qualify.

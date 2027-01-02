@@ -340,9 +340,26 @@ fn standalone_status(outcome:crate::steam_discovery::StandaloneHint)->&'static s
 }
 
 fn details_hint()->&'static str {
-    tr(["Double-click for details","Двойной щелчок: подробности","Doble clic para detalles",
-        "Clique duas vezes para detalhes","Doppelklick für Details","Double-cliquez pour les détails",
-        "双击查看详情","ダブルクリックで詳細","Ayrıntılar için çift tıklayın","Kliknij dwukrotnie, aby zobaczyć szczegóły"])
+    tr(["Enter or double-click for details","Enter или двойной щелчок: подробности",
+        "Intro o doble clic para detalles","Enter ou clique duplo para detalhes",
+        "Enter oder Doppelklick für Details","Entrée ou double-clic pour les détails",
+        "回车或双击查看详情","Enter またはダブルクリックで詳細",
+        "Ayrıntılar için Enter veya çift tıklayın","Enter lub dwuklik: szczegóły"])
+}
+
+// Handle Enter only for a selected standalone result in this exact list.
+// Other controls and Steam rows retain their normal dialog keyboard behavior.
+pub unsafe fn details_key(w:HWND, message:&MSG)->bool {
+    if message.message!=0x0100 || message.wparam!=0x0d || !visible() {return false;}
+    let Some(list)=with(|s|s.steam.controls.map(|c|c.list)).flatten() else{return false;};
+    if message.hwnd!=list {return false;}
+    let index=SendMessageW(list,0x0188,0,0);
+    if index<0 || !with(|s|s.steam.standalone.as_ref()
+        .and_then(|r|r.as_ref().ok()).and_then(|rows|rows.get(index as usize)).is_some()
+    ).unwrap_or(false) {return false;}
+    // Ignore autorepeat so holding Enter cannot open multiple dialogs.
+    if message.lparam & (1isize<<30)==0 {open_details(w);}
+    true
 }
 
 fn details_text(path:&std::path::Path,hint:crate::steam_discovery::StandaloneHint)->Vec<u16> {

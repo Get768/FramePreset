@@ -191,6 +191,7 @@ fn open_impl(smoke:bool,preferred:Option<usize>,fixtures:Option<(u32,u32)>,csv_s
             if code < 0 { return Err(os_error("Message loop failed")); }
             if code == 0 { break; }
             if message.message == 0x0100 { cancel_motion(w); }
+            if steam_ui::details_key(w, &message) { continue; }
             if IsDialogMessageW(w, &mut message) == 0 {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
